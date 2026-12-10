@@ -4,7 +4,7 @@ use crate::{Job, State, child_priority, common};
 use anyhow::{Context, Result, bail, ensure};
 use look::{
     config::{MaterialMode, UpAxis},
-    scene::{CompiledScene, compile_scene_for_render_with_control},
+    scene::{CompiledScene, compile_scene_for_render_with_default_colour},
     timing::Timings,
 };
 use serde::{Deserialize, Serialize};
@@ -238,7 +238,7 @@ pub fn run(threads: usize) -> Result<()> {
             let control = look::import_control::ImportControl::with_timeout(Duration::from_secs(
                 request.seconds,
             ));
-            compile_scene_for_render_with_control(
+            compile_scene_for_render_with_default_colour(
                 &request.path,
                 UpAxis::Z,
                 if request.colours {
@@ -246,6 +246,9 @@ pub fn run(threads: usize) -> Result<()> {
                 } else {
                     MaterialMode::Technical
                 },
+                // The source shader substitutes the live default for unstyled
+                // STEP and STL vertices marked with this negative alpha.
+                [1.0, 1.0, 1.0, -1.0],
                 &mut Timings::default(),
                 &control,
             )

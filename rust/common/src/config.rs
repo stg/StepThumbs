@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const DEFAULT_MODEL_COLOUR: &str = "#ffffff";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Config {
@@ -21,6 +23,7 @@ pub struct Config {
     pub transparent: bool,
     pub background: String,
     pub source_colours: bool,
+    pub default_model_colour: String,
     pub ambient_occlusion: bool,
     #[serde(rename = "AOStrength")]
     pub ao_strength: f32,
@@ -59,6 +62,7 @@ impl Default for Config {
             transparent: true,
             background: "#ffffff".into(),
             source_colours: true,
+            default_model_colour: DEFAULT_MODEL_COLOUR.into(),
             ambient_occlusion: true,
             ao_strength: 1.0,
             ao_radius: 14.0,
@@ -127,7 +131,11 @@ impl Config {
         {
             bail!("Unsupported file extension.")
         }
-        for colour in [&self.background, &self.light_colour] {
+        for colour in [
+            &self.background,
+            &self.light_colour,
+            &self.default_model_colour,
+        ] {
             if colour.len() != 7
                 || !colour.starts_with('#')
                 || u32::from_str_radix(&colour[1..], 16).is_err()
@@ -188,8 +196,8 @@ impl Config {
     }
     pub fn profile(&self) -> String {
         let value = serde_json::json!([
-            if self.renderer == "look" && self.edges {
-                "rust-look-normal-edges-v2"
+            if self.renderer == "look" {
+                "rust-look-step-mesh-v3"
             } else {
                 "rust-look-effects-v1"
             },
@@ -210,6 +218,11 @@ impl Config {
             self.light_colour,
             self.lighting_preset
         ]);
+        let value = if self.renderer == "look" {
+            serde_json::json!([value, self.default_model_colour.to_ascii_lowercase()])
+        } else {
+            value
+        };
         blake3::hash(value.to_string().as_bytes())
             .to_hex()
             .to_string()

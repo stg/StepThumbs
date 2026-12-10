@@ -188,6 +188,7 @@ fn render_image(
     };
     let render = RenderConfig {
         resolution: [512, 512],
+        base_color: c.default_model_colour.clone(),
         background: if c.transparent {
             format!("{}00", c.background)
         } else {

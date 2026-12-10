@@ -262,8 +262,8 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         2,
         button(hwnd, "Install selected preview hooks", 22, 177, 218, 41),
     );
-    let mut fields = vec![null_mut(); 11];
-    let mut field_labels = vec![null_mut(); 11];
+    let mut fields = vec![null_mut(); 12];
+    let mut field_labels = vec![null_mut(); 12];
     let values = [
         cfg.renderer.clone(),
         cfg.background.clone(),
@@ -276,6 +276,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         cfg.light_direction.clone(),
         cfg.light_colour.clone(),
         cfg.lighting_preset.clone(),
+        cfg.default_model_colour.clone(),
     ];
     let positions = [
         (0, "Renderer", 14, 48, 126, 142, 44, 198),
@@ -289,6 +290,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         (7, "Intensity", 214, 224, 64, 282, 220, 58),
         (8, "Light direction", 14, 252, 126, 142, 248, 198),
         (9, "Light colour", 14, 280, 126, 142, 276, 198),
+        (11, "Default model colour", 14, 308, 126, 142, 304, 88),
     ];
     for (i, name, lx, ly, lw, x, y, w) in positions {
         field_labels[i] = add(3, control(hwnd, "STATIC", name, 0, lx, ly, lw, 18, 0));
@@ -328,7 +330,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     let mut checks = Vec::new();
     for (i, (name, value, x, y, w)) in [
         ("Transparent", cfg.transparent, 240, 104, 100),
-        ("Source colours", cfg.source_colours, 14, 132, 126),
+        ("Use model colours", cfg.source_colours, 14, 132, 126),
         ("Antialiasing", cfg.antialias, 142, 132, 150),
         ("Ambient occlusion", cfg.ambient_occlusion, 14, 160, 126),
         ("Edges", cfg.edges, 14, 188, 126),
@@ -353,7 +355,6 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         checked(h, value);
         checks.push(h);
     }
-    let render_hint = add(3, control(hwnd, "STATIC", "", 0, 14, 308, 330, 18, 0));
     add(3, button(hwnd, "Save rendering settings", 14, 333, 166, 42));
     let preview_box = add(
         3,
@@ -381,7 +382,6 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         render_fields: fields,
         render_labels: field_labels,
         render_checks: checks,
-        render_hint,
         preview_box,
         preview_status,
         preview: crate::preview::Preview::new(BROKER.get().unwrap().clone()),
@@ -448,14 +448,14 @@ pub unsafe fn enable_rendering() {
     let c = &s.render_checks;
     let look = SendMessageW(f[0], CB_GETCURSEL, 0, 0) == 0;
     let directional = SendMessageW(f[10], CB_GETCURSEL, 0, 0) == 0;
-    for i in 0..11 {
+    for i in 0..f.len() {
         let enabled = match i {
             0 => true,
             1 => !check(c[0]),
             2 | 3 => look && check(c[3]),
             4 | 5 => look && check(c[4]),
             6 | 8 | 9 => look && directional,
-            7 | 10 => look,
+            7 | 10 | 11 => look,
             _ => false,
         };
         EnableWindow(f[i], enabled as i32);
@@ -464,16 +464,6 @@ pub unsafe fn enable_rendering() {
     for i in 3..5 {
         EnableWindow(c[i], look as i32);
     }
-    settext(
-        s.render_hint,
-        if !look {
-            "F3D: background, colours and antialiasing."
-        } else if directional {
-            "Directional: one adjustable light."
-        } else {
-            "Studio: five lights that follow the camera."
-        },
-    );
 }
 pub unsafe fn render_config() -> anyhow::Result<Config> {
     let s = &*STATE;
@@ -493,6 +483,7 @@ pub unsafe fn render_config() -> anyhow::Result<Config> {
         cfg.background = get(f[1]);
     }
     if cfg.renderer == "look" {
+        cfg.default_model_colour = get(f[11]);
         cfg.lighting_preset = if SendMessageW(f[10], CB_GETCURSEL, 0, 0) == 0 {
             "technical"
         } else {

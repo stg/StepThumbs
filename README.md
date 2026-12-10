@@ -23,9 +23,9 @@ an upgrade.
 - **Windows clearing its cache doesn't mean starting over.** StepThumbs keeps
   its own disk cache, which Explorer's thumbnail provider reads directly without
   waking the renderer.
-- **STEP, STP, STL and GLB.** Render with source colours, smooth edges, ambient occlusion
-  and transparent or coloured backgrounds; try changes in the live preview
-  using the supplied model or your own.
+- **STEP, STP, STL and GLB.** Use model colours, set a default colour for
+  uncoloured STEP and STL, and tune edges, ambient occlusion and backgrounds.
+  The live preview works with the supplied model or your own.
 - **A quiet 3D tray icon.** Open activity, cache usage and settings from the tray,
   choose folders and file types, and cap model size and background workers.
 
@@ -64,7 +64,7 @@ cargo build --release --locked
 
 MIT licensed. Rendering is based on the excellent
 [Look](https://github.com/stefangolas/look) by Stefan Golas and contributors.
-[Our fork](https://github.com/stg/look/tree/stepthumbs-renderer) retains its
+[Our fork](https://github.com/stg/look/tree/stepthumbs-renderer-rebased) retains its
 MIT OR Apache-2.0 license. Look's STEP coverage is incomplete.
 
 Thanks also to [F3D](https://f3d.app/), the fast and minimalist 3D viewer by the
