@@ -215,7 +215,7 @@ fn render_image(
         intensity: c.light_intensity,
         color: c.light_colour.clone(),
     };
-    let view = ViewConfig::named(NamedView::Iso, CameraKind::Orthographic);
+    let view = thumbnail_view(c.view_angles()?);
     let camera = prepare_camera(&view, &scene.bounds, render.resolution);
     let batch = gpu.render_views(scene, &[camera], &render, &lighting)?;
     let image = batch
@@ -225,6 +225,32 @@ fn render_image(
         .context("No image produced")?;
     image::RgbaImage::from_raw(image.width, image.height, image.rgba).context("Invalid pixel data")
 }
+
+fn thumbnail_view([azimuth, elevation]: [f32; 2]) -> ViewConfig {
+    let mut view = ViewConfig::named(NamedView::Iso, CameraKind::Orthographic);
+    // Keep the exact existing direction for the default, displayed as 35.3°.
+    if [azimuth, elevation] == common::ISOMETRIC_VIEW {
+        return view;
+    }
+
+    let (sin_azimuth, cos_azimuth) = azimuth.to_radians().sin_cos();
+    let (sin_elevation, cos_elevation) = elevation.to_radians().sin_cos();
+    let cos_elevation = cos_elevation.max(0.0);
+    view.direction = [
+        sin_azimuth * cos_elevation,
+        sin_elevation,
+        cos_azimuth * cos_elevation,
+    ];
+    // Use the spherical up vector so tilting through the camera's pole
+    // threshold keeps the chosen azimuth even in a straight top view.
+    view.up = Some([
+        -sin_azimuth * sin_elevation,
+        cos_elevation,
+        -cos_azimuth * sin_elevation,
+    ]);
+    view
+}
+
 fn store_image(job: &Job, bytes: &[u8]) -> Result<PathBuf> {
     let c = &job.config;
     if common::cache::identity(&job.path, c)? != job.key {

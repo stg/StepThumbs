@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -6,6 +6,7 @@ use std::{
 };
 
 pub const DEFAULT_MODEL_COLOUR: &str = "#ffffff";
+pub const ISOMETRIC_VIEW: [f32; 2] = [45.0, 35.3];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
@@ -24,6 +25,7 @@ pub struct Config {
     pub background: String,
     pub source_colours: bool,
     pub default_model_colour: String,
+    pub model_view: String,
     pub ambient_occlusion: bool,
     #[serde(rename = "AOStrength")]
     pub ao_strength: f32,
@@ -63,6 +65,7 @@ impl Default for Config {
             background: "#ffffff".into(),
             source_colours: true,
             default_model_colour: DEFAULT_MODEL_COLOUR.into(),
+            model_view: "45, 35.3".into(),
             ambient_occlusion: true,
             ao_strength: 1.0,
             ao_radius: 14.0,
@@ -147,6 +150,7 @@ impl Config {
         if direction == [0.0; 3] {
             bail!("Light direction must be non-zero.")
         }
+        self.view_angles()?;
         if !self.ao_strength.is_finite()
             || !(0.0..=3.0).contains(&self.ao_strength)
             || !(1.0..=100.0).contains(&self.ao_radius)
@@ -169,6 +173,21 @@ impl Config {
             bail!("Light direction must contain three numbers, for example -1,-2,-3.")
         }
         Ok([values[0], values[1], values[2]])
+    }
+    pub fn view_angles(&self) -> Result<[f32; 2]> {
+        let invalid = "Enter azimuth and elevation in degrees, for example 45, 35.3.";
+        let (azimuth, elevation) = self.model_view.split_once(',').context(invalid)?;
+        let azimuth: f32 = azimuth.trim().parse().context(invalid)?;
+        let elevation: f32 = elevation.trim().parse().context(invalid)?;
+        if !azimuth.is_finite() || !(-90.0..=90.0).contains(&elevation) {
+            bail!("Azimuth must be finite and elevation must be between −90 and 90 degrees.");
+        }
+        // Remove whole turns and signed zero so equivalent views share a key.
+        let azimuth = azimuth.rem_euclid(360.0);
+        Ok([
+            if azimuth == 360.0 { 0.0 } else { azimuth + 0.0 },
+            elevation + 0.0,
+        ])
     }
     pub fn supports(&self, path: &Path) -> bool {
         path.extension().is_some_and(|e| {
@@ -219,7 +238,11 @@ impl Config {
             self.lighting_preset
         ]);
         let value = if self.renderer == "look" {
-            serde_json::json!([value, self.default_model_colour.to_ascii_lowercase()])
+            let value = serde_json::json!([value, self.default_model_colour.to_ascii_lowercase()]);
+            match self.view_angles() {
+                Ok(angles) if angles != ISOMETRIC_VIEW => serde_json::json!([value, angles]),
+                _ => value,
+            }
         } else {
             value
         };
@@ -233,5 +256,37 @@ impl Config {
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_view_keeps_the_existing_cache_at_the_isometric_default() {
+        let mut config: Config = serde_json::from_str("{}").unwrap();
+        let default_profile = config.profile();
+        assert_eq!(config.view_angles().unwrap(), ISOMETRIC_VIEW);
+
+        config.model_view = "405, 35.30".into();
+        assert_eq!(config.profile(), default_profile);
+
+        config.model_view = "0, 0".into();
+        assert_ne!(config.profile(), default_profile);
+
+        config.renderer = "f3d".into();
+        let f3d_profile = config.profile();
+        config.model_view = "90, 0".into();
+        assert_eq!(config.profile(), f3d_profile);
+    }
+
+    #[test]
+    fn model_view_rejects_malformed_and_out_of_range_angles() {
+        let mut config = Config::default();
+        for value in ["45", "45, 0, 0", "NaN, 0", "45, 90.01", "45, -91"] {
+            config.model_view = value.into();
+            assert!(config.view_angles().is_err(), "{value}");
+        }
     }
 }

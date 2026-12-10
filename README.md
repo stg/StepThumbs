@@ -24,7 +24,8 @@ an upgrade.
   its own disk cache, which Explorer's thumbnail provider reads directly without
   waking the renderer.
 - **STEP, STP, STL and GLB.** Use model colours, set a default colour for
-  uncoloured STEP and STL, and tune edges, ambient occlusion and backgrounds.
+  uncoloured STEP and STL, and adjust the viewing angles, edges, ambient
+  occlusion and background.
   The live preview works with the supplied model or your own.
 - **A quiet 3D tray icon.** Open activity, cache usage and settings from the tray,
   choose folders and file types, and cap model size and background workers.

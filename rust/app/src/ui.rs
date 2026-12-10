@@ -525,7 +525,7 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             }
             let notification = (wp >> 16) as u32;
             match id {
-                200..=211 | 230..=234 if notification == EN_CHANGE || notification == CBN_SELCHANGE || notification == BN_CLICKED => {
+                200..=212 | 230..=234 if notification == EN_CHANGE || notification == CBN_SELCHANGE || notification == BN_CLICKED => {
                     enable_rendering();
                     schedule_preview(hwnd);
                 }

@@ -4,7 +4,7 @@ use windows_sys::Win32::UI::Controls::*;
 pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     let init = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_TAB_CLASSES,
+        dwICC: ICC_TAB_CLASSES | ICC_WIN95_CLASSES,
     };
     InitCommonControlsEx(&init);
     let tabs = control(
@@ -262,8 +262,6 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         2,
         button(hwnd, "Install selected preview hooks", 22, 177, 218, 41),
     );
-    let mut fields = vec![null_mut(); 12];
-    let mut field_labels = vec![null_mut(); 12];
     let values = [
         cfg.renderer.clone(),
         cfg.background.clone(),
@@ -277,7 +275,10 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         cfg.light_colour.clone(),
         cfg.lighting_preset.clone(),
         cfg.default_model_colour.clone(),
+        cfg.model_view.clone(),
     ];
+    let mut fields = vec![null_mut(); values.len()];
+    let mut field_labels = vec![null_mut(); values.len()];
     let positions = [
         (0, "Renderer", 14, 48, 126, 142, 44, 198),
         (10, "Lighting", 14, 76, 126, 142, 72, 198),
@@ -288,9 +289,10 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         (5, "Width", 253, 192, 42, 295, 188, 45),
         (6, "Ambient brightness", 14, 224, 126, 142, 220, 58),
         (7, "Intensity", 214, 224, 64, 282, 220, 58),
-        (8, "Light direction", 14, 252, 126, 142, 248, 198),
-        (9, "Light colour", 14, 280, 126, 142, 276, 198),
-        (11, "Default model colour", 14, 308, 126, 142, 304, 88),
+        (8, "Light direction", 14, 252, 88, 104, 248, 92),
+        (9, "Light colour", 206, 252, 90, 298, 248, 54),
+        (12, "Model view", 14, 280, 88, 104, 276, 92),
+        (11, "Default colour", 206, 280, 90, 298, 276, 54),
     ];
     for (i, name, lx, ly, lw, x, y, w) in positions {
         field_labels[i] = add(3, control(hwnd, "STATIC", name, 0, lx, ly, lw, 18, 0));
@@ -308,6 +310,11 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
                     CBS_DROPDOWNLIST as u32 | WS_VSCROLL
                 } else {
                     WS_BORDER
+                        | if i == 8 || i == 12 {
+                            ES_AUTOHSCROLL as u32
+                        } else {
+                            0
+                        }
                 },
                 x,
                 y,
@@ -327,6 +334,32 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         &["Directional", "Studio (5 lights)"],
         usize::from(cfg.lighting_preset == "f3d-match"),
     );
+    let tooltip = CreateWindowExW(
+        WS_EX_TOPMOST,
+        TOOLTIPS_CLASSW,
+        null(),
+        WS_POPUP | TTS_NOPREFIX as u32,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        hwnd,
+        null_mut(),
+        GetModuleHandleW(null()),
+        null(),
+    );
+    if !tooltip.is_null() {
+        let tool = TTTOOLINFOW {
+            cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+            hwnd,
+            uId: fields[12] as usize,
+            lpszText: windows_sys::w!("Azimuth, elevation in degrees. Isometric: 45, 35.3.")
+                .cast_mut(),
+            ..std::mem::zeroed()
+        };
+        SendMessageW(tooltip, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
+    }
     let mut checks = Vec::new();
     for (i, (name, value, x, y, w)) in [
         ("Transparent", cfg.transparent, 240, 104, 100),
@@ -455,7 +488,7 @@ pub unsafe fn enable_rendering() {
             2 | 3 => look && check(c[3]),
             4 | 5 => look && check(c[4]),
             6 | 8 | 9 => look && directional,
-            7 | 10 | 11 => look,
+            7 | 10 | 11 | 12 => look,
             _ => false,
         };
         EnableWindow(f[i], enabled as i32);
@@ -484,6 +517,7 @@ pub unsafe fn render_config() -> anyhow::Result<Config> {
     }
     if cfg.renderer == "look" {
         cfg.default_model_colour = get(f[11]);
+        cfg.model_view = get(f[12]);
         cfg.lighting_preset = if SendMessageW(f[10], CB_GETCURSEL, 0, 0) == 0 {
             "technical"
         } else {

@@ -4,7 +4,7 @@ pub mod hooks;
 pub mod host;
 pub mod ipc;
 mod pipe_io;
-pub use config::Config;
+pub use config::{Config, ISOMETRIC_VIEW};
 /// Keep diagnostics readable and bounded even when a parser formats its input.
 pub fn brief_error(value: &impl std::fmt::Display) -> String {
     use std::fmt::Write;
