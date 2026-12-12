@@ -8,6 +8,38 @@ use std::{
 pub const DEFAULT_MODEL_COLOUR: &str = "#ffffff";
 pub const ISOMETRIC_VIEW: [f32; 2] = [45.0, 35.3];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LightingPreset {
+    #[serde(alias = "technical")]
+    Directional,
+    #[default]
+    Softbox,
+    #[serde(alias = "f3d-match")]
+    Studio,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SurfaceFinish {
+    Gloss,
+    Semi,
+    #[default]
+    Satin,
+    Matte,
+}
+
+impl SurfaceFinish {
+    pub fn roughness(self) -> f32 {
+        match self {
+            Self::Gloss => 0.10,
+            Self::Semi => 0.28,
+            Self::Satin => 0.48,
+            Self::Matte => 0.90,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Config {
@@ -39,7 +71,8 @@ pub struct Config {
     pub light_intensity: f32,
     pub light_direction: String,
     pub light_colour: String,
-    pub lighting_preset: String,
+    pub lighting_preset: LightingPreset,
+    pub surface: SurfaceFinish,
     pub start_with_windows: bool,
 }
 impl Default for Config {
@@ -75,9 +108,10 @@ impl Default for Config {
             antialias: true,
             ambient: 0.18,
             light_intensity: 1.2,
-            light_direction: "-1,-2,-3".into(),
+            light_direction: "0.798622,-2.153458,-1.676252".into(),
             light_colour: "#ffffff".into(),
-            lighting_preset: "technical".into(),
+            lighting_preset: LightingPreset::default(),
+            surface: SurfaceFinish::default(),
             start_with_windows: true,
         }
     }
@@ -112,9 +146,6 @@ impl Config {
         if !matches!(self.renderer.as_str(), "look" | "f3d") {
             bail!("Choose Look or F3D.")
         }
-        if !matches!(self.lighting_preset.as_str(), "technical" | "f3d-match") {
-            bail!("Choose technical or f3d-match lighting.");
-        }
         if self.max_cache_mb > 1_048_576 {
             bail!("Cache limit is too large.");
         }
@@ -146,9 +177,11 @@ impl Config {
                 bail!("Colours must use #RRGGBB format.")
             }
         }
-        let direction = self.light_vector()?;
-        if direction == [0.0; 3] {
-            bail!("Light direction must be non-zero.")
+        if self.renderer == "look" && self.lighting_preset == LightingPreset::Directional {
+            let direction = self.light_vector()?;
+            if direction == [0.0; 3] {
+                bail!("Light direction must be non-zero.");
+            }
         }
         self.view_angles()?;
         if !self.ao_strength.is_finite()
@@ -214,9 +247,17 @@ impl Config {
             && !crate::below(path, &crate::data_dir())
     }
     pub fn profile(&self) -> String {
+        let look = self.renderer == "look";
+        let direction = (!look || self.lighting_preset == LightingPreset::Directional)
+            .then_some(&self.light_direction);
+        let preset = match self.lighting_preset {
+            LightingPreset::Directional => "technical",
+            LightingPreset::Softbox => "softbox",
+            LightingPreset::Studio => "f3d-match",
+        };
         let value = serde_json::json!([
-            if self.renderer == "look" {
-                "rust-look-step-mesh-v4"
+            if look {
+                "rust-look-step-mesh-v5"
             } else {
                 "rust-look-effects-v1"
             },
@@ -233,12 +274,16 @@ impl Config {
             self.antialias,
             self.ambient,
             self.light_intensity,
-            self.light_direction,
+            direction,
             self.light_colour,
-            self.lighting_preset
+            preset
         ]);
-        let value = if self.renderer == "look" {
-            let value = serde_json::json!([value, self.default_model_colour.to_ascii_lowercase()]);
+        let value = if look {
+            let value = serde_json::json!([
+                value,
+                self.default_model_colour.to_ascii_lowercase(),
+                self.surface
+            ]);
             match self.view_angles() {
                 Ok(angles) if angles != ISOMETRIC_VIEW => serde_json::json!([value, angles]),
                 _ => value,
@@ -269,6 +314,40 @@ mod tests {
         let saved: Config = serde_json::from_str(r#"{"EdgeWidth":1.0}"#).unwrap();
         assert_eq!(defaults.edge_width, 2.0);
         assert_eq!(saved.edge_width, 1.0);
+    }
+
+    #[test]
+    fn lighting_and_surface_defaults_keep_saved_legacy_presets() {
+        let defaults: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.lighting_preset, LightingPreset::Softbox);
+        assert_eq!(defaults.surface, SurfaceFinish::Satin);
+        for (old, preset) in [
+            ("technical", LightingPreset::Directional),
+            ("f3d-match", LightingPreset::Studio),
+        ] {
+            let config: Config = serde_json::from_value(serde_json::json!({
+                "LightingPreset": old, "LightColour": "#90abff", "LightDirection": "0,0,-1",
+            }))
+            .unwrap();
+            assert_eq!(config.lighting_preset, preset);
+            assert_eq!(config.light_colour, "#90abff");
+            assert_eq!(config.light_direction, "0,0,-1");
+            assert_eq!(config.surface, SurfaceFinish::Satin);
+        }
+    }
+
+    #[test]
+    fn surface_and_active_lighting_enter_look_cache_identity() {
+        let mut config = Config::default();
+        let default_profile = config.profile();
+        config.light_direction = "0,0,-1".into();
+        assert_eq!(config.profile(), default_profile);
+        config.surface = SurfaceFinish::Gloss;
+        assert_ne!(config.profile(), default_profile);
+        config.lighting_preset = LightingPreset::Studio;
+        let studio = config.profile();
+        config.light_colour = "#ffb580".into();
+        assert_ne!(config.profile(), studio);
     }
 
     #[test]

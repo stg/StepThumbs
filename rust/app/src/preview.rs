@@ -102,6 +102,7 @@ impl Preview {
                         crate::render_image(
                             &mut gpu,
                             &request.config,
+                            &request.path,
                             &scene.as_ref().context("No preview scene")?.1,
                         )
                     },

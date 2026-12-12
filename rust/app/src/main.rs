@@ -171,7 +171,7 @@ fn finish(state: &State, job: &Arc<Job>, result: Outcome) {
     ui::update();
 }
 fn render(gpu: &mut WgpuRenderer, job: &Job, scene: &CompiledScene) -> Result<PathBuf> {
-    let image = render_image(gpu, &job.config, scene)?;
+    let image = render_image(gpu, &job.config, &job.path, scene)?;
     let mut bytes = Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, image::ImageFormat::Png)?;
     store_image(job, bytes.get_ref())
@@ -179,6 +179,7 @@ fn render(gpu: &mut WgpuRenderer, job: &Job, scene: &CompiledScene) -> Result<Pa
 fn render_image(
     gpu: &mut WgpuRenderer,
     c: &Config,
+    path: &Path,
     scene: &CompiledScene,
 ) -> Result<image::RgbaImage> {
     let material = if c.source_colours {
@@ -204,16 +205,25 @@ fn render_image(
         edge_width: c.edge_width,
         ..Default::default()
     };
+    use common::config::LightingPreset as AppLighting;
+    let preset = match c.lighting_preset {
+        AppLighting::Directional => LightingPreset::Directional,
+        AppLighting::Softbox => LightingPreset::Softbox,
+        AppLighting::Studio => LightingPreset::Studio,
+    };
+    let use_surface_finish = !c.source_colours
+        || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
     let lighting = LightingConfig {
-        preset: if c.lighting_preset == "f3d-match" {
-            LightingPreset::F3dMatch
-        } else {
-            LightingPreset::Technical
-        },
+        preset,
         ambient: c.ambient,
-        direction: c.light_vector()?,
+        direction: if c.lighting_preset == AppLighting::Directional {
+            c.light_vector()?
+        } else {
+            [0.0; 3]
+        },
         intensity: c.light_intensity,
         color: c.light_colour.clone(),
+        surface_roughness: use_surface_finish.then(|| c.surface.roughness()),
     };
     let view = thumbnail_view(c.view_angles()?);
     let camera = prepare_camera(&view, &scene.bounds, render.resolution);

@@ -1,5 +1,18 @@
 use super::*;
+use common::config::{LightingPreset, SurfaceFinish};
 use windows_sys::Win32::UI::Controls::*;
+
+const LIGHTING_OPTIONS: [(LightingPreset, &str); 3] = [
+    (LightingPreset::Directional, "Directional"),
+    (LightingPreset::Softbox, "Softbox"),
+    (LightingPreset::Studio, "Studio"),
+];
+const SURFACE_OPTIONS: [(SurfaceFinish, &str); 4] = [
+    (SurfaceFinish::Gloss, "Gloss"),
+    (SurfaceFinish::Semi, "Semi"),
+    (SurfaceFinish::Satin, "Satin"),
+    (SurfaceFinish::Matte, "Matte"),
+];
 
 pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     let init = INITCOMMONCONTROLSEX {
@@ -273,15 +286,17 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         cfg.light_intensity.to_string(),
         cfg.light_direction.clone(),
         cfg.light_colour.clone(),
-        cfg.lighting_preset.clone(),
+        String::new(),
         cfg.default_model_colour.clone(),
         cfg.model_view.clone(),
+        String::new(),
     ];
     let mut fields = vec![null_mut(); values.len()];
     let mut field_labels = vec![null_mut(); values.len()];
     let positions = [
         (0, "Renderer", 14, 48, 126, 142, 44, 198),
-        (10, "Lighting", 14, 76, 126, 142, 72, 198),
+        (10, "Lighting", 14, 76, 54, 72, 72, 108),
+        (13, "Surface", 195, 76, 54, 252, 72, 100),
         (1, "Background", 14, 108, 126, 142, 104, 88),
         (2, "Strength", 142, 164, 52, 197, 160, 47),
         (3, "Radius", 253, 164, 42, 295, 160, 45),
@@ -295,18 +310,15 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         (11, "Default colour", 206, 280, 90, 298, 276, 54),
     ];
     for (i, name, lx, ly, lw, x, y, w) in positions {
+        let is_combo = matches!(i, 0 | 10 | 13);
         field_labels[i] = add(3, control(hwnd, "STATIC", name, 0, lx, ly, lw, 18, 0));
         fields[i] = add(
             3,
             control(
                 hwnd,
-                if i == 0 || i == 10 {
-                    "COMBOBOX"
-                } else {
-                    "EDIT"
-                },
-                if i == 0 || i == 10 { "" } else { &values[i] },
-                if i == 0 || i == 10 {
+                if is_combo { "COMBOBOX" } else { "EDIT" },
+                if is_combo { "" } else { &values[i] },
+                if is_combo {
                     CBS_DROPDOWNLIST as u32 | WS_VSCROLL
                 } else {
                     WS_BORDER
@@ -319,7 +331,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
                 x,
                 y,
                 w,
-                if i == 0 || i == 10 { 180 } else { 22 },
+                if is_combo { 180 } else { 22 },
                 200 + i,
             ),
         );
@@ -331,8 +343,19 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     );
     combo(
         fields[10],
-        &["Directional", "Studio (5 lights)"],
-        usize::from(cfg.lighting_preset == "f3d-match"),
+        &LIGHTING_OPTIONS.map(|(_, label)| label),
+        LIGHTING_OPTIONS
+            .iter()
+            .position(|(preset, _)| *preset == cfg.lighting_preset)
+            .unwrap_or_default(),
+    );
+    combo(
+        fields[13],
+        &SURFACE_OPTIONS.map(|(_, label)| label),
+        SURFACE_OPTIONS
+            .iter()
+            .position(|(finish, _)| *finish == cfg.surface)
+            .unwrap_or_default(),
     );
     let tooltip = CreateWindowExW(
         WS_EX_TOPMOST,
@@ -349,16 +372,20 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         null(),
     );
     if !tooltip.is_null() {
-        let tool = TTTOOLINFOW {
-            cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
-            uFlags: TTF_IDISHWND | TTF_SUBCLASS,
-            hwnd,
-            uId: fields[12] as usize,
-            lpszText: windows_sys::w!("Azimuth, elevation in degrees. Isometric: 45, 35.3.")
-                .cast_mut(),
-            ..std::mem::zeroed()
-        };
-        SendMessageW(tooltip, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
+        for (index, text) in [
+            (12, windows_sys::w!("Azimuth, elevation in degrees. Isometric: 45, 35.3.")),
+            (13, windows_sys::w!("Finish for STEP, STL and previews that use the default colour.")),
+        ] {
+            let tool = TTTOOLINFOW {
+                cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+                uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+                hwnd,
+                uId: fields[index] as usize,
+                lpszText: text.cast_mut(),
+                ..std::mem::zeroed()
+            };
+            SendMessageW(tooltip, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
+        }
     }
     let mut checks = Vec::new();
     for (i, (name, value, x, y, w)) in [
@@ -487,8 +514,8 @@ pub unsafe fn enable_rendering() {
             1 => !check(c[0]),
             2 | 3 => look && check(c[3]),
             4 | 5 => look && check(c[4]),
-            6 | 8 | 9 => look && directional,
-            7 | 10 | 11 | 12 => look,
+            8 => look && directional,
+            6 | 7 | 9 | 10 | 11 | 12 | 13 => look,
             _ => false,
         };
         EnableWindow(f[i], enabled as i32);
@@ -518,12 +545,14 @@ pub unsafe fn render_config() -> anyhow::Result<Config> {
     if cfg.renderer == "look" {
         cfg.default_model_colour = get(f[11]);
         cfg.model_view = get(f[12]);
-        cfg.lighting_preset = if SendMessageW(f[10], CB_GETCURSEL, 0, 0) == 0 {
-            "technical"
-        } else {
-            "f3d-match"
-        }
-        .into();
+        cfg.lighting_preset = LIGHTING_OPTIONS
+            .get(SendMessageW(f[10], CB_GETCURSEL, 0, 0) as usize)
+            .map(|&(preset, _)| preset)
+            .unwrap_or_default();
+        cfg.surface = SURFACE_OPTIONS
+            .get(SendMessageW(f[13], CB_GETCURSEL, 0, 0) as usize)
+            .map(|&(finish, _)| finish)
+            .unwrap_or_default();
         cfg.ambient_occlusion = check(c[3]);
         cfg.edges = check(c[4]);
         if cfg.ambient_occlusion {
@@ -534,11 +563,11 @@ pub unsafe fn render_config() -> anyhow::Result<Config> {
             cfg.edge_strength = get(f[4]).parse()?;
             cfg.edge_width = get(f[5]).parse()?;
         }
+        cfg.ambient = get(f[6]).parse()?;
         cfg.light_intensity = get(f[7]).parse()?;
-        if cfg.lighting_preset == "technical" {
-            cfg.ambient = get(f[6]).parse()?;
+        cfg.light_colour = get(f[9]);
+        if cfg.lighting_preset == LightingPreset::Directional {
             cfg.light_direction = get(f[8]);
-            cfg.light_colour = get(f[9]);
         }
     }
     cfg.validate()?;

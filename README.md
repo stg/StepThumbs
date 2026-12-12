@@ -65,10 +65,11 @@ cargo build --release --locked
 
 ### Rendering evolution
 
-[![The bundled STEP preview rendered across StepThumbs versions](assets/preview-evolution.png)](assets/preview-evolution.png)
+[![Six versions of the bundled STEP preview in three columns and two rows](assets/preview-evolution.png)](assets/preview-evolution.png)
 
 | Version | Key improvements |
 | --- | --- |
+| [0.5.5](https://github.com/stg/StepThumbs/releases/tag/v0.5.5) | Directional, Softbox, and five-spotlight Studio lighting. Separate Gloss, Semi, Satin, and Matte finishes. New settings default to Softbox and Satin. |
 | [0.5.4](https://github.com/stg/StepThumbs/releases/tag/v0.5.4) | Antialiased edges with a 2 px default, smooth shading on curved STEP surfaces, and less ambient occlusion banding. |
 | [0.5.3](https://github.com/stg/StepThumbs/releases/tag/v0.5.3) | Adjustable thumbnail viewing angles with live preview. The default view keeps existing cached thumbnails. |
 | [0.5.2](https://github.com/stg/StepThumbs/releases/tag/v0.5.2) | More accurate nested STEP assemblies, spline trims, and small details. Added a default model colour setting. |
