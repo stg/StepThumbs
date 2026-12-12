@@ -61,6 +61,30 @@ cargo build --release --locked
 
 `cargo xtask dist` builds the installer in `dist/` with Inno Setup 7.1.1 installed.
 
+## Version history
+
+### Rendering evolution
+
+[![The bundled STEP preview rendered across StepThumbs versions](assets/preview-evolution.png)](assets/preview-evolution.png)
+
+| Version | Key improvements |
+| --- | --- |
+| [0.5.4](https://github.com/stg/StepThumbs/releases/tag/v0.5.4) | Antialiased edges with a 2 px default, smooth shading on curved STEP surfaces, and less ambient occlusion banding. |
+| [0.5.3](https://github.com/stg/StepThumbs/releases/tag/v0.5.3) | Adjustable thumbnail viewing angles with live preview. The default view keeps existing cached thumbnails. |
+| [0.5.2](https://github.com/stg/StepThumbs/releases/tag/v0.5.2) | More accurate nested STEP assemblies, spline trims, and small details. Added a default model colour setting. |
+| [0.5.1](https://github.com/stg/StepThumbs/releases/tag/v0.5.1) | Time limits for Explorer requests, better handling of concurrent requests, and automatic recovery from failed folder watches. |
+| [0.5.0](https://github.com/stg/StepThumbs/releases/tag/v0.5.0) | GPU edges with fractional widths and a gradual crease fade from 30° to 60°. |
+| [0.4.0](https://github.com/stg/StepThumbs/releases/tag/v0.4.0) | Separate tray and rendering processes reduced idle memory from about 29 MB to 9 MB. Explorer reads cached thumbnails without starting the renderer. |
+| [0.3.6](https://github.com/stg/StepThumbs/releases/tag/v0.3.6) | App version visible in Settings at higher display scaling, plus updated README examples and installation instructions. |
+| [0.3.5](https://github.com/stg/StepThumbs/releases/tag/v0.3.5) | Reduced idle memory by loading settings controls and the preview worker on demand. |
+| [0.3.4](https://github.com/stg/StepThumbs/releases/tag/v0.3.4) | Native settings controls, folder pickers, and a live preview with a bundled STEP model. |
+| [0.3.3](https://github.com/stg/StepThumbs/releases/tag/v0.3.3) | Kept the tray responsive during imports, limited diagnostics for malformed files, and released idle import workers. |
+| [0.3.2](https://github.com/stg/StepThumbs/releases/tag/archive-0.3.2) | Limited import time, reused importers, and tracked cache usage incrementally. |
+| [0.3.1](https://github.com/stg/StepThumbs/releases/tag/archive-0.3.1) | Added cache cleanup, model size limits, and parallel background rendering. |
+| [0.3.0](https://github.com/stg/StepThumbs/releases/tag/v0.3.0) | Introduced native Explorer thumbnails, a persistent thumbnail cache, and the tray app. |
+
+See [Releases](https://github.com/stg/StepThumbs/releases) for downloads and release notes.
+
 ## Credits
 
 MIT licensed. Rendering is based on the excellent

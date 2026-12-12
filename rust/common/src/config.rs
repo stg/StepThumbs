@@ -71,7 +71,7 @@ impl Default for Config {
             ao_radius: 14.0,
             edges: true,
             edge_strength: 0.75,
-            edge_width: 1.0,
+            edge_width: 2.0,
             antialias: true,
             ambient: 0.18,
             light_intensity: 1.2,
@@ -216,7 +216,7 @@ impl Config {
     pub fn profile(&self) -> String {
         let value = serde_json::json!([
             if self.renderer == "look" {
-                "rust-look-step-mesh-v3"
+                "rust-look-step-mesh-v4"
             } else {
                 "rust-look-effects-v1"
             },
@@ -262,6 +262,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_width_defaults_to_two_and_preserves_a_saved_width() {
+        let defaults: Config = serde_json::from_str("{}").unwrap();
+        let saved: Config = serde_json::from_str(r#"{"EdgeWidth":1.0}"#).unwrap();
+        assert_eq!(defaults.edge_width, 2.0);
+        assert_eq!(saved.edge_width, 1.0);
+    }
 
     #[test]
     fn model_view_keeps_the_existing_cache_at_the_isometric_default() {
