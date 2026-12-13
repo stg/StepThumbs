@@ -1,16 +1,16 @@
 # StepThumbs
 
-Fast 3D thumbnails for Windows Explorer, ready before you need them.
+A Rust app for fast 3D thumbnails in Windows Explorer, with [interactive 3D viewing](#viewer).
 
 I've used F3D for a long time and truly appreciate it, but the time has come for
 an upgrade.
 
 ![STEP thumbnails](assets/thumbnails.png)
 
-- **Very low resource usage.** Zero CPU/GPU work between events and about 9 MB
-  RAM idle in the tray, with rendering and settings unloaded after a minute
-  without work. Filesystem changes wake preflighting; no Windows service or
-  periodic rescans.
+- **Very low resource usage.** Zero CPU/GPU work between events and about 7 MB
+  of RAM for the idle tray process on the tested system. The rendering engine
+  and settings unload after a minute without work. Filesystem changes wake
+  preflighting without a Windows service or periodic rescans.
 - **Designed to stay out of your way.** Low CPU and RAM use, low-priority
   preflighting and a tray icon matching Windows' standard icons keep its impact
   on your system small.
@@ -30,6 +30,41 @@ an upgrade.
 - **A quiet 3D tray icon.** Open activity, cache usage and settings from the tray,
   choose folders and file types, and cap model size and background workers.
 
+## Viewer
+
+Open STEP, STP, STL and GLB models from Explorer and rotate, pan and zoom in real
+time.
+
+[![StepThumbs Viewer showing a STEP assembly, rendering controls, object list and engineering scale bar](assets/viewer.png)](assets/viewer.png)
+
+- **Inspect subassemblies.** Expand the assembly tree and select parts in the
+  tree or in the model. Hide, show or isolate individual parts and whole
+  subassemblies.
+- **Read the model at scale.** Use an adaptive metric or imperial grid and an
+  orthographic scale bar. Files without a declared scale use model units.
+
+### How to use
+
+| Control | Action |
+| --- | --- |
+| Left-drag | Rotate the model. |
+| Middle- or right-drag | Pan the view. |
+| Mouse wheel | Zoom towards the pointer or scroll the Objects list. |
+| Click | Select a part in the model or a row in the Objects list. Click empty space to clear the selection. |
+| <kbd>Shift</kbd>+click | Add or remove a part or row from the selection. |
+| <kbd>Ctrl</kbd>+click | Select the assembly branch of the clicked part in the model. |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+click | Add or remove that assembly branch from the selection. |
+| Click an eye | Toggle visibility for the row. If multiple rows are selected, clicking an eye on any selected row applies the same visibility to all of them. |
+| <kbd>Shift</kbd>+click an eye | Isolate that part or branch. Repeat on the same eye to restore the previous visibility. |
+| <kbd>F</kbd> | Reset the camera. |
+| <kbd>G</kbd> | Toggle the grid. |
+| <kbd>P</kbd> | Switch between orthographic and perspective views. |
+| <kbd>H</kbd> | Hide the selection. |
+| <kbd>S</kbd> | Show all parts. If all parts are already visible, isolate the selection. |
+| <kbd>Esc</kbd> | Clear the selection. |
+
+Drag a STEP, STP, STL or GLB file from Explorer onto the viewer to load it.
+
 ## Install
 
 1. Download the [installer from Releases](https://github.com/stg/StepThumbs/releases/latest)
@@ -37,14 +72,18 @@ an upgrade.
 2. Open **StepThumbs** from the Windows Start menu. Its **3D** icon appears in the
    tray; check the hidden-icons arrow if you don't see it.
 3. Right-click the icon and choose **Configure** to open **File types**.
-4. Tick the extensions you want, click **Install selected preview hooks**, then
-   choose **Yes** to replace the listed providers.
+4. Under **Thumbnail providers**, tick the formats you want Explorer to show as
+   thumbnails. Click **Install selected preview hooks** and confirm the provider
+   changes. Use **Large icons** or **Extra large icons** in Explorer to see them.
+5. Under **Viewer associations**, tick the formats you want to open in the viewer
+   and click **Register selected types**. Right-click a model in Explorer and
+   choose StepThumbs from **Open with**. To open models by double-clicking, use
+   **Default apps** to set **StepThumbs Viewer** as the default for those formats.
 
-   Optionally select **Start with Windows** under **Settings** and click
-   **Save settings**.
-5. Use **Large icons** or **Extra large icons** in Explorer to see the thumbnails.
+<a href="assets/file-types.png"><img src="assets/file-types.png" width="640" alt="StepThumbs File types settings showing thumbnail providers on the left and viewer associations on the right"></a>
 
-<img src="assets/file-types.png" width="640" alt="StepThumbs File types settings with extension checkboxes, provider status and the install button">
+To launch StepThumbs at sign-in, select **Start with Windows** under **Settings**
+and click **Save settings**.
 
 Uninstall through Windows Settings; previous providers are restored where
 StepThumbs still owns the hooks. Settings and cached images are kept.
@@ -59,6 +98,9 @@ Clone with `--recurse-submodules`. With Rust/MSVC and the Windows SDK installed:
 cargo build --release --locked
 ```
 
+For local builds and tests in PowerShell, use `.\scripts\build-local.ps1`
+or `.\scripts\build-local.ps1 Test` to clean up temporary Cargo output automatically.
+
 `cargo xtask dist` builds the installer in `dist/` with Inno Setup 7.1.1 installed.
 
 ## Version history
@@ -69,6 +111,7 @@ cargo build --release --locked
 
 | Version | Key improvements |
 | --- | --- |
+| [1.0.0](https://github.com/stg/StepThumbs/releases/tag/v1.0.0) | Interactive 3D viewer with assembly browsing, per-part visibility and engineering units. Viewer associations are configured independently of thumbnail providers. |
 | [0.5.5](https://github.com/stg/StepThumbs/releases/tag/v0.5.5) | Directional, Softbox, and five-spotlight Studio lighting. Separate Gloss, Semi, Satin, and Matte finishes. New settings default to Softbox and Satin. |
 | [0.5.4](https://github.com/stg/StepThumbs/releases/tag/v0.5.4) | Antialiased edges with a 2 px default, smooth shading on curved STEP surfaces, and less ambient occlusion banding. |
 | [0.5.3](https://github.com/stg/StepThumbs/releases/tag/v0.5.3) | Adjustable thumbnail viewing angles with live preview. The default view keeps existing cached thumbnails. |

@@ -23,6 +23,7 @@ pub const CONFIGURE: u32 = 10;
 pub const SLEEP: u32 = 11;
 pub const RELOAD: u32 = 12;
 pub const HINTS: u32 = 13;
+pub const CONFIRM_EXIT: u64 = 254;
 pub const BLOOM_BYTES: usize = 8192;
 
 pub fn pipe_name() -> String {

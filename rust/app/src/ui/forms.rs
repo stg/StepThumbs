@@ -14,6 +14,152 @@ const SURFACE_OPTIONS: [(SurfaceFinish, &str); 4] = [
     (SurfaceFinish::Matte, "Matte"),
 ];
 
+pub(super) struct SettingsInputs {
+    paths: [Vec<String>; 2],
+    values: [String; 3],
+    startup: bool,
+}
+
+impl SettingsInputs {
+    pub(super) unsafe fn read(s: &Controls) -> Self {
+        Self {
+            paths: [list_values(s.roots), list_values(s.exclude)],
+            values: [get(s.limit), get(s.workers), get(s.max_file)],
+            startup: check(s.startup),
+        }
+    }
+
+    pub(super) fn differs_from(&self, saved: &Self) -> bool {
+        self.paths != saved.paths
+            || self.startup != saved.startup
+            || self
+                .values
+                .iter()
+                .zip(&saved.values)
+                .any(|(value, saved)| !same_number::<u64>(value, saved))
+    }
+
+    pub(super) unsafe fn restore(&self, s: &Controls) {
+        for (i, (list, values)) in [s.roots, s.exclude]
+            .into_iter()
+            .zip(&self.paths)
+            .enumerate()
+        {
+            if list_values(list) != *values {
+                SendMessageW(list, LB_RESETCONTENT, 0, 0);
+                for value in values {
+                    SendMessageW(list, LB_ADDSTRING, 0, common::wide(value).as_ptr() as isize);
+                }
+                list_extent(list);
+                EnableWindow(s.remove_paths[i], 0);
+            }
+        }
+        for (field, value) in [s.limit, s.workers, s.max_file]
+            .into_iter()
+            .zip(&self.values)
+        {
+            if get(field) != *value {
+                settext(field, value);
+            }
+        }
+        checked(s.startup, self.startup);
+    }
+}
+
+fn same_number<T: std::str::FromStr + PartialEq>(value: &str, saved: &str) -> bool {
+    value == saved || matches!((value.parse::<T>(), saved.parse::<T>()), (Ok(a), Ok(b)) if a == b)
+}
+
+pub(super) struct RenderingInputs {
+    fields: [String; 14],
+    checks: [bool; 4],
+}
+
+impl RenderingInputs {
+    pub(super) fn from_config(cfg: &Config) -> Self {
+        let lighting = LIGHTING_OPTIONS
+            .iter()
+            .find(|(preset, _)| *preset == cfg.lighting_preset)
+            .unwrap()
+            .1;
+        let surface = SURFACE_OPTIONS
+            .iter()
+            .find(|(finish, _)| *finish == cfg.surface)
+            .unwrap()
+            .1;
+        Self {
+            fields: [
+                if cfg.renderer == "f3d" { "F3D" } else { "Look" }.into(),
+                cfg.background.clone(),
+                cfg.ao_strength.to_string(),
+                cfg.ao_radius.to_string(),
+                cfg.edge_strength.to_string(),
+                cfg.edge_width.to_string(),
+                cfg.ambient.to_string(),
+                cfg.light_intensity.to_string(),
+                cfg.light_direction.clone(),
+                cfg.light_colour.clone(),
+                lighting.into(),
+                cfg.default_model_colour.clone(),
+                cfg.model_view.clone(),
+                surface.into(),
+            ],
+            checks: [
+                cfg.transparent,
+                cfg.source_colours,
+                cfg.ambient_occlusion,
+                cfg.edges,
+            ],
+        }
+    }
+
+    pub(super) unsafe fn apply(&self, fields: [HWND; 14], checks: [HWND; 4]) {
+        for (i, (field, value)) in fields.into_iter().zip(&self.fields).enumerate() {
+            if get(field) == *value {
+                continue;
+            }
+            if matches!(i, 0 | 10 | 13) {
+                SendMessageW(
+                    field,
+                    CB_SELECTSTRING,
+                    usize::MAX,
+                    common::wide(value).as_ptr() as isize,
+                );
+            } else {
+                settext(field, value);
+            }
+        }
+        for (field, value) in checks.into_iter().zip(self.checks) {
+            if check(field) != value {
+                checked(field, value);
+            }
+        }
+    }
+}
+
+pub(super) unsafe fn rendering_changed() -> bool {
+    if STATE.is_null() {
+        return false;
+    }
+    let s = &*STATE;
+    s.render_fields
+        .iter()
+        .zip(&s.saved_rendering.fields)
+        .enumerate()
+        .any(|(i, (&field, saved))| {
+            let value = get(field);
+            if matches!(i, 2..=7) {
+                !same_number::<f32>(&value, saved)
+            } else {
+                value != *saved
+            }
+        })
+        || s.render_checks
+            .iter()
+            .zip(s.saved_rendering.checks)
+            .any(|(&field, value)| check(field) != value)
+}
+
 pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     let init = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -248,6 +394,25 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     );
     add(1, button(hwnd, "Save settings", 14, 333, 108, 40));
     let mut hooks = [null_mut(); 4];
+    let mut viewer_hooks = [null_mut(); 4];
+    add(
+        2,
+        control(hwnd, "STATIC", "Thumbnail providers", 0, 22, 43, 290, 18, 0),
+    );
+    add(
+        2,
+        control(
+            hwnd,
+            "STATIC",
+            "Viewer associations",
+            0,
+            339,
+            43,
+            282,
+            18,
+            0,
+        ),
+    );
     let fresh = !common::data_dir()
         .join("previous-associations.json")
         .exists();
@@ -260,8 +425,8 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
                 &format!("{}    {}", ext, common::hooks::status(ext).provider),
                 BS_AUTOCHECKBOX as u32,
                 22,
-                51 + i as i32 * 28,
-                600,
+                68 + i as i32 * 28,
+                294,
                 22,
                 0,
             ),
@@ -270,29 +435,34 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
             hooks[i],
             common::hooks::status(ext).ours || (fresh && i < 2),
         );
+        viewer_hooks[i] = add(
+            2,
+            control(
+                hwnd,
+                "BUTTON",
+                ext,
+                BS_AUTOCHECKBOX as u32,
+                339,
+                68 + i as i32 * 28,
+                282,
+                22,
+                0,
+            ),
+        );
+        checked(viewer_hooks[i], common::viewer_hooks::registered(ext));
     }
     add(
         2,
-        button(hwnd, "Install selected preview hooks", 22, 177, 218, 41),
+        button(hwnd, "Install selected preview hooks", 22, 190, 218, 41),
     );
-    let values = [
-        cfg.renderer.clone(),
-        cfg.background.clone(),
-        cfg.ao_strength.to_string(),
-        cfg.ao_radius.to_string(),
-        cfg.edge_strength.to_string(),
-        cfg.edge_width.to_string(),
-        cfg.ambient.to_string(),
-        cfg.light_intensity.to_string(),
-        cfg.light_direction.clone(),
-        cfg.light_colour.clone(),
-        String::new(),
-        cfg.default_model_colour.clone(),
-        cfg.model_view.clone(),
-        String::new(),
-    ];
-    let mut fields = vec![null_mut(); values.len()];
-    let mut field_labels = vec![null_mut(); values.len()];
+    add(
+        2,
+        button(hwnd, "Register selected types", 339, 190, 174, 43),
+    );
+    add(2, button(hwnd, "Default apps", 522, 190, 100, 44));
+    let saved_rendering = RenderingInputs::from_config(cfg);
+    let mut fields = [null_mut(); 14];
+    let mut field_labels = [null_mut(); 14];
     let positions = [
         (0, "Renderer", 14, 48, 126, 142, 44, 198),
         (10, "Lighting", 14, 76, 54, 72, 72, 108),
@@ -317,7 +487,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
             control(
                 hwnd,
                 if is_combo { "COMBOBOX" } else { "EDIT" },
-                if is_combo { "" } else { &values[i] },
+                "",
                 if is_combo {
                     CBS_DROPDOWNLIST as u32 | WS_VSCROLL
                 } else {
@@ -336,27 +506,9 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
             ),
         );
     }
-    combo(
-        fields[0],
-        &["Look", "F3D"],
-        usize::from(cfg.renderer == "f3d"),
-    );
-    combo(
-        fields[10],
-        &LIGHTING_OPTIONS.map(|(_, label)| label),
-        LIGHTING_OPTIONS
-            .iter()
-            .position(|(preset, _)| *preset == cfg.lighting_preset)
-            .unwrap_or_default(),
-    );
-    combo(
-        fields[13],
-        &SURFACE_OPTIONS.map(|(_, label)| label),
-        SURFACE_OPTIONS
-            .iter()
-            .position(|(finish, _)| *finish == cfg.surface)
-            .unwrap_or_default(),
-    );
+    combo(fields[0], &["Look", "F3D"]);
+    combo(fields[10], &LIGHTING_OPTIONS.map(|(_, label)| label));
+    combo(fields[13], &SURFACE_OPTIONS.map(|(_, label)| label));
     let tooltip = CreateWindowExW(
         WS_EX_TOPMOST,
         TOOLTIPS_CLASSW,
@@ -373,8 +525,14 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     );
     if !tooltip.is_null() {
         for (index, text) in [
-            (12, windows_sys::w!("Azimuth, elevation in degrees. Isometric: 45, 35.3.")),
-            (13, windows_sys::w!("Finish for STEP, STL and previews that use the default colour.")),
+            (
+                12,
+                windows_sys::w!("Azimuth, elevation in degrees. Isometric: 45, 35.3."),
+            ),
+            (
+                13,
+                windows_sys::w!("Finish for STEP, STL and previews that use the default colour."),
+            ),
         ] {
             let tool = TTTOOLINFOW {
                 cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
@@ -387,18 +545,17 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
             SendMessageW(tooltip, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
         }
     }
-    let mut checks = Vec::new();
-    for (i, (name, value, x, y, w)) in [
-        ("Transparent", cfg.transparent, 240, 104, 100),
-        ("Use model colours", cfg.source_colours, 14, 132, 126),
-        ("Antialiasing", cfg.antialias, 142, 132, 150),
-        ("Ambient occlusion", cfg.ambient_occlusion, 14, 160, 126),
-        ("Edges", cfg.edges, 14, 188, 126),
+    let mut checks = [null_mut(); 4];
+    for (i, (name, x, y, w)) in [
+        ("Transparent", 240, 104, 100),
+        ("Use model colours", 14, 132, 126),
+        ("Ambient occlusion", 14, 160, 126),
+        ("Edges", 14, 188, 126),
     ]
     .into_iter()
     .enumerate()
     {
-        let h = add(
+        checks[i] = add(
             3,
             control(
                 hwnd,
@@ -412,9 +569,8 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
                 230 + i,
             ),
         );
-        checked(h, value);
-        checks.push(h);
     }
+    saved_rendering.apply(fields, checks);
     add(3, button(hwnd, "Save rendering settings", 14, 333, 166, 42));
     let preview_box = add(
         3,
@@ -439,22 +595,31 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         max_file,
         startup,
         hooks,
+        viewer_hooks,
+        saved_settings: SettingsInputs {
+            paths: [list_values(paths[0].0), list_values(paths[1].0)],
+            values: [get(limit), get(workers), get(max_file)],
+            startup: check(startup),
+        },
+        saved_hooks: hooks.map(|h| check(h)),
+        saved_viewer_hooks: viewer_hooks.map(|h| check(h)),
         render_fields: fields,
         render_labels: field_labels,
         render_checks: checks,
+        saved_rendering,
         preview_box,
         preview_status,
         preview: crate::preview::Preview::new(BROKER.get().unwrap().clone()),
         preview_path: None,
         preview_revision: 0,
         preview_pixels: None,
+        active_page: None,
     }
 }
-unsafe fn combo(h: HWND, values: &[&str], selected: usize) {
+unsafe fn combo(h: HWND, values: &[&str]) {
     for value in values {
         SendMessageW(h, CB_ADDSTRING, 0, common::wide(value).as_ptr() as isize);
     }
-    SendMessageW(h, CB_SETCURSEL, selected, 0);
 }
 pub unsafe fn tab_size(tabs: HWND) {
     let width = layout::scale(100, layout::dpi()) as u32;
@@ -512,8 +677,8 @@ pub unsafe fn enable_rendering() {
         let enabled = match i {
             0 => true,
             1 => !check(c[0]),
-            2 | 3 => look && check(c[3]),
-            4 | 5 => look && check(c[4]),
+            2 | 3 => look && check(c[2]),
+            4 | 5 => look && check(c[3]),
             8 => look && directional,
             6 | 7 | 9 | 10 | 11 | 12 | 13 => look,
             _ => false,
@@ -521,8 +686,8 @@ pub unsafe fn enable_rendering() {
         EnableWindow(f[i], enabled as i32);
         EnableWindow(s.render_labels[i], enabled as i32);
     }
-    for i in 3..5 {
-        EnableWindow(c[i], look as i32);
+    for &field in &c[2..] {
+        EnableWindow(field, look as i32);
     }
 }
 pub unsafe fn render_config() -> anyhow::Result<Config> {
@@ -538,7 +703,6 @@ pub unsafe fn render_config() -> anyhow::Result<Config> {
     .into();
     cfg.transparent = check(c[0]);
     cfg.source_colours = check(c[1]);
-    cfg.antialias = check(c[2]);
     if !cfg.transparent {
         cfg.background = get(f[1]);
     }
@@ -553,8 +717,8 @@ pub unsafe fn render_config() -> anyhow::Result<Config> {
             .get(SendMessageW(f[13], CB_GETCURSEL, 0, 0) as usize)
             .map(|&(finish, _)| finish)
             .unwrap_or_default();
-        cfg.ambient_occlusion = check(c[3]);
-        cfg.edges = check(c[4]);
+        cfg.ambient_occlusion = check(c[2]);
+        cfg.edges = check(c[3]);
         if cfg.ambient_occlusion {
             cfg.ao_strength = get(f[2]).parse()?;
             cfg.ao_radius = get(f[3]).parse()?;

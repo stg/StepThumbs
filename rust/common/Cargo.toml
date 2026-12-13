@@ -1,6 +1,6 @@
 [package]
 name = "stepthumbnail-common"
-version = "0.5.5"
+version = "1.0.0"
 license = "MIT"
 edition = "2024"
 [dependencies]

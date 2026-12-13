@@ -40,6 +40,8 @@ const UPDATE: u32 = WM_APP + 2;
 const SHOW: u32 = WM_APP + 3;
 const QUIT: u32 = WM_APP + 4;
 const PREVIEW_READY: u32 = WM_APP + 5;
+const EXIT: u32 = WM_APP + 6;
+const ACTIVITY_TIMER: usize = 2;
 pub fn preview_ready() {
     let hwnd = WINDOW.load(Ordering::Acquire) as HWND;
     if !hwnd.is_null() {
@@ -82,6 +84,14 @@ pub fn quit() {
         unsafe {
             PostMessageW(h, QUIT, 0, 0);
         }
+    }
+}
+pub fn request_exit() {
+    let hwnd = WINDOW.load(Ordering::Acquire) as HWND;
+    if !hwnd.is_null() {
+        unsafe { PostMessageW(hwnd, EXIT, 0, 0) };
+    } else if crate::runtime::enabled() {
+        let _ = common::host::request(common::host::QUIT, 0);
     }
 }
 pub fn show_page(page: usize) {
@@ -180,15 +190,21 @@ struct Controls {
     max_file: HWND,
     startup: HWND,
     hooks: [HWND; 4],
-    render_fields: Vec<HWND>,
-    render_checks: Vec<HWND>,
-    render_labels: Vec<HWND>,
+    viewer_hooks: [HWND; 4],
+    saved_settings: SettingsInputs,
+    saved_hooks: [bool; 4],
+    saved_viewer_hooks: [bool; 4],
+    render_fields: [HWND; 14],
+    render_checks: [HWND; 4],
+    render_labels: [HWND; 14],
+    saved_rendering: RenderingInputs,
     preview_box: HWND,
     preview_status: HWND,
     preview: crate::preview::Preview,
     preview_path: Option<std::path::PathBuf>,
     preview_revision: u64,
     preview_pixels: Option<Vec<u8>>,
+    active_page: Option<usize>,
 }
 static mut STATE: *mut Controls = null_mut();
 unsafe fn initialize_controls(hwnd: HWND) {
@@ -206,23 +222,107 @@ unsafe fn page(index: usize) {
     if STATE.is_null() {
         return;
     }
-    for (i, controls) in (*STATE).pages.iter().enumerate() {
-        for h in controls {
-            ShowWindow(*h, if i == index { SW_SHOW } else { SW_HIDE });
-        }
-    }
+    let previous = (*STATE).active_page;
+    let hwnd = GetParent((*STATE).tabs);
+    let changing = previous != Some(index);
+    let leave = !changing || confirm_discard(hwnd, "leave this tab");
     SendMessageW(
         (*STATE).tabs,
         windows_sys::Win32::UI::Controls::TCM_SETCURSEL,
-        index,
+        if leave { index } else { previous.unwrap() },
         0,
     );
-    let hwnd = GetParent((*STATE).tabs);
+    if !changing || !leave {
+        return;
+    }
+    for (i, controls) in (*STATE).pages.iter().enumerate() {
+        if i != index {
+            for &control in controls {
+                ShowWindow(control, SW_HIDE);
+            }
+        }
+    }
+    if let Some(previous) = previous {
+        discard_changes(previous);
+    }
+    (*STATE).active_page = Some(index);
+    for &control in &(*STATE).pages[index] {
+        ShowWindow(control, SW_SHOW);
+    }
     if index == 3 {
         schedule_preview(hwnd);
     } else {
         release_preview(hwnd);
     }
+}
+unsafe fn confirm_discard(hwnd: HWND, action: &str) -> bool {
+    if IsWindowEnabled(hwnd) == 0 {
+        return false;
+    }
+    if STATE.is_null() {
+        return true;
+    }
+    let s = &*STATE;
+    let (title, message) = match s.active_page {
+        Some(1) if SettingsInputs::read(s).differs_from(&s.saved_settings) => {
+            ("Settings", "You have unsaved settings changes.")
+        }
+        Some(2) if s.hooks.map(|h| check(h)) != s.saved_hooks => {
+            ("File types", "You have not installed the selected hooks.")
+        }
+        Some(2) if s.viewer_hooks.map(|h| check(h)) != s.saved_viewer_hooks => (
+            "File types",
+            "You have not registered the selected viewer associations.",
+        ),
+        Some(3) if rendering_changed() => ("Rendering", "You have unsaved rendering changes."),
+        _ => return true,
+    };
+    MessageBoxW(
+        hwnd,
+        common::wide(format!("{message} Discard and {action}?")).as_ptr(),
+        common::wide(title).as_ptr(),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    ) == IDYES
+}
+unsafe fn discard_changes(page: usize) {
+    let s = &*STATE;
+    match page {
+        1 => s.saved_settings.restore(s),
+        2 => {
+            for (field, value) in s
+                .hooks
+                .into_iter()
+                .zip(s.saved_hooks)
+                .chain(s.viewer_hooks.into_iter().zip(s.saved_viewer_hooks))
+            {
+                if check(field) != value {
+                    checked(field, value);
+                }
+            }
+        }
+        3 => {
+            s.saved_rendering.apply(s.render_fields, s.render_checks);
+            enable_rendering();
+        }
+        _ => {}
+    }
+}
+unsafe fn close(hwnd: HWND) -> bool {
+    if !confirm_discard(hwnd, "exit") {
+        return false;
+    }
+    if !SNAPSHOT.load(Ordering::Relaxed) {
+        layout::save(hwnd);
+    }
+    release_preview(hwnd);
+    ShowWindow(hwnd, SW_HIDE);
+    if !STATE.is_null()
+        && let Some(page) = (*STATE).active_page
+    {
+        discard_changes(page);
+    }
+    crate::runtime::visible(false);
+    true
 }
 unsafe fn schedule_preview(hwnd: HWND) {
     if !STATE.is_null() && IsWindowVisible((*STATE).preview_box) != 0 {
@@ -340,7 +440,7 @@ unsafe fn draw_preview(draw: &windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT) 
     }
 }
 unsafe fn status() {
-    if !STATE.is_null() {
+    if !STATE.is_null() && (*STATE).active_page == Some(0) {
         let s = BROKER.get().unwrap().status();
         let cache = if s["cache_ready"].as_bool().unwrap_or(false) {
             format!(
@@ -390,7 +490,9 @@ unsafe fn status() {
                     .join("\r\n")
             })
             .unwrap_or_default();
-        settext((*STATE).labels, &text);
+        if get((*STATE).labels) != text {
+            settext((*STATE).labels, &text);
+        }
         if get((*STATE).recent) != recent {
             settext((*STATE).recent, &recent);
         }
@@ -525,7 +627,7 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             }
             let notification = (wp >> 16) as u32;
             match id {
-                200..=213 | 230..=234 if notification == EN_CHANGE || notification == CBN_SELCHANGE || notification == BN_CLICKED => {
+                200..=213 | 230..=233 if notification == EN_CHANGE || notification == CBN_SELCHANGE || notification == BN_CLICKED => {
                     enable_rendering();
                     schedule_preview(hwnd);
                 }
@@ -577,6 +679,7 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                         cfg.max_file_mb = get(s.max_file).parse()?;
                         cfg.start_with_windows = check(s.startup);
                         cfg.save()?;
+                        (*STATE).saved_settings = SettingsInputs::read(s);
                         common::hooks::startup(cfg.start_with_windows, &std::env::current_exe()?.with_file_name("StepThumbs.exe"))?;
                         Ok(())
                     })();
@@ -593,6 +696,16 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                 }
                 41 => {
                     let s = &*STATE;
+                    if s.viewer_hooks.map(|h| check(h)) != s.saved_viewer_hooks
+                        && MessageBoxW(
+                            hwnd,
+                            common::wide("Discard the unregistered viewer selections and install thumbnail hooks?").as_ptr(),
+                            common::wide("File types").as_ptr(),
+                            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+                        ) != IDYES
+                    {
+                        return 0;
+                    }
                     let selected = common::hooks::EXTENSIONS
                         .iter()
                         .enumerate()
@@ -635,21 +748,59 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                                 MB_OK | MB_ICONERROR,
                             );
                         } else {
+                            (*STATE).saved_hooks = (*STATE).hooks.map(|h| check(h));
                             restart(2);
                         }
                     }
                 }
+                43 => {
+                    let selections = (*STATE).viewer_hooks.map(|h| check(h));
+                    let result = (|| -> anyhow::Result<()> {
+                        let types: Vec<_> = common::hooks::EXTENSIONS.iter().zip(selections)
+                            .filter(|(_, selected)| *selected)
+                            .map(|(ext, _)| ext.to_string())
+                            .collect();
+                        let exe = std::env::current_exe()?.with_file_name("StepThumbs.exe");
+                        common::viewer_hooks::install(&types, &exe)
+                    })();
+                    match result {
+                        Ok(()) => (*STATE).saved_viewer_hooks = selections,
+                        Err(error) => {
+                            MessageBoxW(
+                                hwnd, common::wide(common::brief_error(&error)).as_ptr(),
+                                common::wide("Viewer associations").as_ptr(), MB_OK | MB_ICONERROR,
+                            );
+                        }
+                    }
+                }
+                44 => {
+                    ShellExecuteW(
+                        hwnd,
+                        common::wide("open").as_ptr(),
+                        common::wide("ms-settings:defaultapps").as_ptr(),
+                        null(), null(), SW_SHOW,
+                    );
+                }
                 42 => {
-                    let result = render_config().and_then(|cfg| cfg.save());
-                    if let Err(e) = result {
-                        MessageBoxW(
-                            hwnd,
-                            common::wide(format!("{e:#}")).as_ptr(),
-                            common::wide("Rendering").as_ptr(),
-                            MB_OK | MB_ICONERROR,
-                        );
-                    } else {
-                        restart(3);
+                    let result = render_config().and_then(|cfg| {
+                        cfg.save()?;
+                        Ok(RenderingInputs::from_config(&cfg))
+                    });
+                    match result {
+                        Ok(saved) => {
+                            saved.apply((*STATE).render_fields, (*STATE).render_checks);
+                            (*STATE).saved_rendering = saved;
+                            enable_rendering();
+                            restart(3);
+                        }
+                        Err(e) => {
+                            MessageBoxW(
+                                hwnd,
+                                common::wide(format!("{e:#}")).as_ptr(),
+                                common::wide("Rendering").as_ptr(),
+                                MB_OK | MB_ICONERROR,
+                            );
+                        }
                     }
                 }
                 100 => {
@@ -693,11 +844,7 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                     BROKER.get().unwrap().toggle_pause();
                 }
                 101 => {
-                    let b = BROKER.get().unwrap().clone();
-                    std::thread::spawn(move || {
-                        b.drain();
-                        crate::ui::quit();
-                    });
+                    request_exit();
                 }
                 _ => {}
             }
@@ -719,6 +866,14 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         WM_TIMER if wp == 1 => {
             KillTimer(hwnd, 1);
             begin_preview();
+            0
+        }
+        WM_TIMER if wp == ACTIVITY_TIMER => {
+            KillTimer(hwnd, ACTIVITY_TIMER);
+            UPDATE_PENDING.store(false, Ordering::Release);
+            if !STATE.is_null() && IsWindowVisible((*STATE).labels) != 0 {
+                status();
+            }
             0
         }
         PREVIEW_READY => {
@@ -838,6 +993,20 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             DestroyWindow(hwnd);
             0
         }
+        EXIT => {
+            if IsWindowVisible(hwnd) == 0 || close(hwnd) {
+                let broker = BROKER.get().unwrap().clone();
+                std::thread::spawn(move || {
+                    if crate::runtime::enabled() {
+                        let _ = common::host::request(common::host::QUIT, 0);
+                    } else {
+                        broker.drain();
+                        quit();
+                    }
+                });
+            }
+            0
+        }
         SHOW => {
             SHOW_REQUESTED.store(false, Ordering::Release);
             initialize_controls(hwnd);
@@ -848,19 +1017,17 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             0
         }
         UPDATE => {
-            UPDATE_PENDING.store(false, Ordering::Release);
-            if IsWindowVisible(hwnd) != 0 {
-                status();
+            // Keep at most one refresh queued while a cache operation sends updates.
+            if STATE.is_null()
+                || IsWindowVisible((*STATE).labels) == 0
+                || SetTimer(hwnd, ACTIVITY_TIMER, 100, None) == 0
+            {
+                UPDATE_PENDING.store(false, Ordering::Release);
             }
             0
         }
         WM_CLOSE => {
-            if !SNAPSHOT.load(Ordering::Relaxed) {
-                layout::save(hwnd);
-            }
-            release_preview(hwnd);
-            ShowWindow(hwnd, SW_HIDE);
-            crate::runtime::visible(false);
+            close(hwnd);
             0
         }
         WM_DESTROY => {
@@ -912,7 +1079,7 @@ pub fn run(broker: Arc<Broker>, visible: bool, initial_page: usize) -> anyhow::R
         }
         let (x, y) = layout::initial_position();
         let hwnd = CreateWindowExW(
-            0,
+            WS_EX_COMPOSITED,
             class.as_ptr(),
             common::wide("StepThumbs").as_ptr(),
             layout::STYLE,

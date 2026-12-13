@@ -8,6 +8,7 @@ mod monitor;
 mod preview;
 mod runtime;
 mod ui;
+mod viewer;
 use anyhow::{Context, Result, bail};
 use look::{
     camera::prepare_camera,
@@ -182,13 +183,30 @@ fn render_image(
     path: &Path,
     scene: &CompiledScene,
 ) -> Result<image::RgbaImage> {
+    let (render, lighting) = look_parameters(c, path, [512, 512])?;
+    let view = thumbnail_view(c.view_angles()?);
+    let camera = prepare_camera(&view, &scene.bounds, render.resolution);
+    let batch = gpu.render_views(scene, &[camera], &render, &lighting)?;
+    let image = batch
+        .images
+        .into_iter()
+        .next()
+        .context("No image produced")?;
+    image::RgbaImage::from_raw(image.width, image.height, image.rgba).context("Invalid pixel data")
+}
+
+fn look_parameters(
+    c: &Config,
+    path: &Path,
+    resolution: [u32; 2],
+) -> Result<(RenderConfig, LightingConfig)> {
     let material = if c.source_colours {
         MaterialMode::Source
     } else {
         MaterialMode::Technical
     };
     let render = RenderConfig {
-        resolution: [512, 512],
+        resolution,
         base_color: c.default_model_colour.clone(),
         background: if c.transparent {
             format!("{}00", c.background)
@@ -196,7 +214,7 @@ fn render_image(
             c.background.clone()
         },
         material_mode: material,
-        antialias: c.antialias,
+        antialias: true,
         ambient_occlusion: c.ambient_occlusion,
         ao_strength: c.ao_strength,
         ao_radius: c.ao_radius,
@@ -212,7 +230,9 @@ fn render_image(
         AppLighting::Studio => LightingPreset::Studio,
     };
     let use_surface_finish = !c.source_colours
-        || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
     let lighting = LightingConfig {
         preset,
         ambient: c.ambient,
@@ -225,15 +245,7 @@ fn render_image(
         color: c.light_colour.clone(),
         surface_roughness: use_surface_finish.then(|| c.surface.roughness()),
     };
-    let view = thumbnail_view(c.view_angles()?);
-    let camera = prepare_camera(&view, &scene.bounds, render.resolution);
-    let batch = gpu.render_views(scene, &[camera], &render, &lighting)?;
-    let image = batch
-        .images
-        .into_iter()
-        .next()
-        .context("No image produced")?;
-    image::RgbaImage::from_raw(image.width, image.height, image.rgba).context("Invalid pixel data")
+    Ok((render, lighting))
 }
 
 fn thumbnail_view([azimuth, elevation]: [f32; 2]) -> ViewConfig {
@@ -380,7 +392,7 @@ fn render_f3d_bytes(job: &Job) -> Result<Vec<u8>> {
     if !job.config.source_colours {
         cmd.args(["--color", "0.8,0.8,0.8"]);
     }
-    cmd.arg(format!("--anti-aliasing={}", job.config.antialias));
+    cmd.arg("--anti-aliasing=true");
     let mut child = cmd.spawn()?;
     use std::os::windows::io::AsRawHandle;
     struct ChildRegistration<'a>(&'a Job);
@@ -1035,6 +1047,14 @@ fn serve(broker: Arc<Broker>) -> Result<()> {
 }
 fn main() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
+    if args.get(1).map(String::as_str) == Some("--view") {
+        return viewer::run(
+            std::env::args_os()
+                .nth(2)
+                .context("Expected a model path")?
+                .into(),
+        );
+    }
     if args.get(1).map(String::as_str) == Some("--engine") {
         runtime::init(
             args.get(2).and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -1094,6 +1114,11 @@ fn main() -> Result<()> {
     if args.get(1).map(String::as_str) == Some("--restore-hooks") {
         let dll = std::env::current_exe()?.with_file_name("StepThumbsShell.dll");
         return common::hooks::install(&[], &dll);
+    }
+    if args.get(1).map(String::as_str) == Some("--restore-viewer-hooks") {
+        return common::viewer_hooks::remove_for(
+            &std::env::current_exe()?.with_file_name("StepThumbs.exe"),
+        );
     }
     if args.get(1).map(String::as_str) == Some("--status") {
         println!(

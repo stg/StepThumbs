@@ -66,7 +66,6 @@ pub struct Config {
     pub edges: bool,
     pub edge_strength: f32,
     pub edge_width: f32,
-    pub antialias: bool,
     pub ambient: f32,
     pub light_intensity: f32,
     pub light_direction: String,
@@ -100,12 +99,11 @@ impl Default for Config {
             default_model_colour: DEFAULT_MODEL_COLOUR.into(),
             model_view: "45, 35.3".into(),
             ambient_occlusion: true,
-            ao_strength: 1.0,
-            ao_radius: 14.0,
+            ao_strength: 2.0,
+            ao_radius: 20.0,
             edges: true,
             edge_strength: 0.75,
-            edge_width: 2.0,
-            antialias: true,
+            edge_width: 4.0,
             ambient: 0.18,
             light_intensity: 1.2,
             light_direction: "0.798622,-2.153458,-1.676252".into(),
@@ -116,13 +114,18 @@ impl Default for Config {
         }
     }
 }
+pub const MIN_AO_RADIUS: f32 = 5.0;
+
 impl Config {
     pub fn load() -> Result<Self> {
         let path = crate::data_dir().join("settings.json");
         if path.exists() {
             let bytes = fs::read(path)?;
-            let value: Self =
+            let mut value: Self =
                 serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))?;
+            if (1.0..MIN_AO_RADIUS).contains(&value.ao_radius) {
+                value.ao_radius = MIN_AO_RADIUS;
+            }
             value.validate()?;
             Ok(value)
         } else {
@@ -184,11 +187,15 @@ impl Config {
             }
         }
         self.view_angles()?;
+        if !(0.25..=16.0).contains(&self.edge_width) {
+            bail!("Edge width must be between 0.25 and 16 px.");
+        }
+        if !(MIN_AO_RADIUS..=100.0).contains(&self.ao_radius) {
+            bail!("Ambient occlusion radius must be between 5 and 100 px.");
+        }
         if !self.ao_strength.is_finite()
             || !(0.0..=3.0).contains(&self.ao_strength)
-            || !(1.0..=100.0).contains(&self.ao_radius)
             || !(0.0..=1.0).contains(&self.edge_strength)
-            || !(0.25..=3.0).contains(&self.edge_width)
             || !(0.0..=2.0).contains(&self.ambient)
             || !(0.0..=10.0).contains(&self.light_intensity)
         {
@@ -271,7 +278,7 @@ impl Config {
             self.edges,
             self.edge_strength,
             self.edge_width,
-            self.antialias,
+            true, // Preserve the cache key for existing antialiased thumbnails.
             self.ambient,
             self.light_intensity,
             direction,
@@ -309,11 +316,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn edge_width_defaults_to_two_and_preserves_a_saved_width() {
+    fn rendering_defaults_preserve_saved_edge_width_and_ambient_occlusion() {
         let defaults: Config = serde_json::from_str("{}").unwrap();
-        let saved: Config = serde_json::from_str(r#"{"EdgeWidth":1.0}"#).unwrap();
-        assert_eq!(defaults.edge_width, 2.0);
+        let saved: Config =
+            serde_json::from_str(r#"{"EdgeWidth":1.0,"AOStrength":1.0,"AORadius":14.0}"#).unwrap();
+        assert_eq!(defaults.edge_width, 4.0);
+        assert_eq!(defaults.ao_strength, 2.0);
+        assert_eq!(defaults.ao_radius, 20.0);
         assert_eq!(saved.edge_width, 1.0);
+        assert_eq!(saved.ao_strength, 1.0);
+        assert_eq!(saved.ao_radius, 14.0);
+    }
+
+    #[test]
+    fn legacy_antialias_setting_uses_the_antialiased_cache_profile() {
+        let enabled: Config = serde_json::from_str(r#"{"Antialias":true}"#).unwrap();
+        let disabled: Config = serde_json::from_str(r#"{"Antialias":false}"#).unwrap();
+        assert_eq!(enabled.profile(), disabled.profile());
+        assert!(
+            serde_json::to_value(disabled)
+                .unwrap()
+                .get("Antialias")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn edge_width_accepts_sixteen_pixels() {
+        let mut config = Config {
+            roots: vec![r"C:\".into()],
+            edge_width: 16.0,
+            ..Config::default()
+        };
+        assert!(config.validate().is_ok());
+        config.edge_width = 16.1;
+        assert!(config.validate().is_err());
     }
 
     #[test]

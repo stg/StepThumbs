@@ -214,7 +214,9 @@ pub fn start(b: Arc<Broker>) {
                     stop(events.clone());
                     break;
                 }
-                if header[28] > 0 {
+                if header[28] == common::host::CONFIRM_EXIT {
+                    crate::ui::request_exit();
+                } else if header[28] > 0 {
                     touch();
                     crate::ui::show_page((header[28] - 1) as usize);
                 }

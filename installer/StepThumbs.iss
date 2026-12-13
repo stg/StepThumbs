@@ -50,11 +50,16 @@ Filename: "{app}\StepThumbs.exe"; Parameters: "--background"; Description: "Star
 const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 const RunName = 'StepThumbnail Preflight';
 const ClassKey = 'Software\Classes\CLSID\{86F9B3AC-39AE-4EB1-AD06-819BE42B2019}';
+const ViewerClass = 'Software\Classes\StepThumbs.Viewer';
 procedure CurStepChanged(CurStep: TSetupStep);
 var Existing: String; ResultCode: Integer;
 begin
   if CurStep = ssPostInstall then begin
     Exec(ExpandConstant('{app}\StepThumbs.exe'), '--shutdown', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if RegKeyExists(HKCU, ViewerClass + '\shell\open\command') then begin
+      RegWriteStringValue(HKCU, ViewerClass + '\shell\open\command', '', '"' + ExpandConstant('{app}\StepThumbs.exe') + '" --view "%1"');
+      RegWriteStringValue(HKCU, ViewerClass + '\DefaultIcon', '', '"' + ExpandConstant('{app}\StepThumbs.exe') + '",0');
+    end;
     if WizardIsTaskSelected('autostart') then
       RegWriteStringValue(HKCU, RunKey, RunName, '"' + ExpandConstant('{app}\StepThumbs.exe') + '" --background')
     else if RegQueryStringValue(HKCU, RunKey, RunName, Existing) then begin
@@ -68,6 +73,10 @@ var Existing: String; ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then begin
     Exec(ExpandConstant('{app}\StepThumbs.exe'), '--shutdown', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if not Exec(ExpandConstant('{app}\StepThumbs.exe'), '--restore-viewer-hooks', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then begin
+      MsgBox('Viewer associations could not be removed.', mbError, MB_OK);
+      Abort;
+    end;
     if RegQueryStringValue(HKCU, ClassKey + '\InprocServer32', '', Existing) and
        (CompareText(Existing, ExpandConstant('{app}\StepThumbsShell.dll')) = 0) then begin
       if not Exec(ExpandConstant('{app}\StepThumbs.exe'), '--restore-hooks', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then begin

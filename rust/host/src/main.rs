@@ -57,6 +57,9 @@ const CLOSE_MENU: u32 = 64;
 const OPEN_ACTIVITY: u32 = 128;
 const OPEN_CONFIG: u32 = 256;
 const RELOAD_CONFIG: u32 = 512;
+const TRAY_EXIT: u32 = 1024;
+const RETRY_TRAY: u32 = 2048;
+const TRAY_RETRY_TIMER: usize = 2;
 static ACTIONS: AtomicU32 = AtomicU32::new(0);
 static MENU_HANDLE: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 static MENU_MS: AtomicU32 = AtomicU32::new(80);
@@ -98,6 +101,25 @@ impl Watch {
         retry_failures: 0,
     };
 }
+struct TrayRetry {
+    until: u64,
+    delay: u32,
+}
+impl TrayRetry {
+    const IDLE: Self = Self { until: 0, delay: 1000 };
+
+    fn next_delay(&mut self, now: u64) -> Option<u32> {
+        if self.until == 0 {
+            self.until = now + 60 * 60 * 1000;
+        }
+        let delay = self.delay;
+        if now + u64::from(delay) >= self.until {
+            return None;
+        }
+        self.delay = (delay * 2).min(64_000);
+        Some(delay)
+    }
+}
 struct Host {
     config: Option<common::Config>,
     bloom: [u8; common::host::BLOOM_BYTES],
@@ -112,6 +134,7 @@ struct Host {
     restart_at: u64,
     crash_count: usize,
     window: HWND,
+    tray_retry: TrayRetry,
     icon: HICON,
     roots: usize,
     pool: [u16; 4096],
@@ -180,6 +203,7 @@ static mut HOST: Host = Host {
     restart_at: 0,
     crash_count: 0,
     window: null_mut(),
+    tray_retry: TrayRetry::IDLE,
     icon: null_mut(),
     roots: 0,
     pool: [0; 4096],
@@ -323,9 +347,9 @@ unsafe fn configure(s: &mut Host) {
 }
 
 type Notify = unsafe extern "system" fn(u32, *const NOTIFYICONDATAW) -> BOOL;
-unsafe fn notify(s: &Host, action: u32) {
+unsafe fn notify(s: &Host, action: u32) -> bool {
     if s.no_tray {
-        return;
+        return false;
     }
     let mut data: NOTIFYICONDATAW = zeroed();
     data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -338,15 +362,29 @@ unsafe fn notify(s: &Host, action: u32) {
     for (i, b) in tip.iter().enumerate() {
         data.szTip[i] = *b as u16;
     }
-    {
-        let module = LoadLibraryExW(w!("shell32.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if !module.is_null() {
-            if let Some(function) = GetProcAddress(module, c"Shell_NotifyIconW".as_ptr().cast()) {
-                let f: Notify = core::mem::transmute(function);
-                f(action, &data);
-            }
-            FreeLibrary(module);
-        }
+    let module = LoadLibraryExW(w!("shell32.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if module.is_null() {
+        return false;
+    }
+    let accepted = GetProcAddress(module, c"Shell_NotifyIconW".as_ptr().cast())
+        .is_some_and(|function| {
+            let f: Notify = core::mem::transmute(function);
+            f(action, &data) != 0
+        });
+    FreeLibrary(module);
+    accepted
+}
+unsafe fn update_tray(s: &mut Host, action: u32) {
+    let alternate = if action == NIM_ADD {
+        NIM_MODIFY
+    } else {
+        NIM_ADD
+    };
+    KillTimer(s.window, TRAY_RETRY_TIMER);
+    if notify(s, action) || notify(s, alternate) {
+        s.tray_retry = TrayRetry::IDLE;
+    } else if let Some(delay) = s.tray_retry.next_delay(GetTickCount64()) {
+        SetTimer(s.window, TRAY_RETRY_TIMER, delay, None);
     }
 }
 macro_rules! image_bytes {
@@ -457,6 +495,11 @@ unsafe extern "system" fn window(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             EndMenu();
             0
         }
+        WM_TIMER if wp == TRAY_RETRY_TIMER => {
+            KillTimer(window, TRAY_RETRY_TIMER);
+            ACTIONS.fetch_or(RETRY_TRAY, Ordering::Relaxed);
+            0
+        }
         WM_UNINITMENUPOPUP => {
             KillTimer(window, 1);
             ACTIONS.fetch_or(CLOSE_MENU, Ordering::Relaxed);
@@ -477,7 +520,7 @@ unsafe extern "system" fn window(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         0
                     }
                     12 => PAUSE,
-                    13 => QUIT,
+                    13 => TRAY_EXIT,
                     _ => 0,
                 },
                 Ordering::Relaxed,
@@ -1494,7 +1537,7 @@ unsafe fn main_host() -> u32 {
         if s.icon.is_null() {
             fatal(3);
         }
-        notify(s, NIM_ADD);
+        update_tray(s, NIM_ADD);
     }
     open_pipe(s);
     let mut shell = shell_pipe::Listener::new().unwrap_or_else(|_| fatal(4));
@@ -1511,7 +1554,8 @@ unsafe fn main_host() -> u32 {
             DispatchMessageW(&message);
         }
         let actions = ACTIONS.swap(0, Ordering::Relaxed);
-        if actions & QUIT != 0 {
+        let tray_exit = actions & TRAY_EXIT != 0;
+        if actions & QUIT != 0 || tray_exit && (s.worker.is_null() || s.stopping) {
             s.quitting = true;
             s.shutdown_at = GetTickCount64() + 120000;
             if !s.worker.is_null() {
@@ -1528,6 +1572,9 @@ unsafe fn main_host() -> u32 {
         }
         if actions & OPEN_CONFIG != 0 {
             queue_page(s, 3);
+        }
+        if tray_exit {
+            queue_page(s, common::host::CONFIRM_EXIT);
         }
         if actions & RELOAD_CONFIG != 0 {
             reload_config(s);
@@ -1552,20 +1599,26 @@ unsafe fn main_host() -> u32 {
         if actions & MENU != 0 {
             menu(s.window, true);
         }
-        if actions & (REFRESH | READD) != 0 && !s.no_tray {
-            let icon = load_icon(s);
-            if !icon.is_null() {
-                DestroyIcon(s.icon);
-                s.icon = icon;
-                notify(
-                    s,
-                    if actions & READD != 0 {
-                        NIM_ADD
-                    } else {
-                        NIM_MODIFY
-                    },
-                );
+        let tray_retry_due = actions & RETRY_TRAY != 0 && GetTickCount64() < s.tray_retry.until;
+        if (actions & (REFRESH | READD) != 0 || tray_retry_due) && !s.no_tray && !s.quitting {
+            if actions & REFRESH != 0 {
+                let icon = load_icon(s);
+                if !icon.is_null() {
+                    DestroyIcon(s.icon);
+                    s.icon = icon;
+                }
             }
+            if actions & READD != 0 {
+                s.tray_retry = TrayRetry::IDLE;
+            }
+            update_tray(
+                s,
+                if actions & READD != 0 || tray_retry_due {
+                    NIM_ADD
+                } else {
+                    NIM_MODIFY
+                },
+            );
         }
         // Enforce deadlines even if a busy volume keeps a wait handle signalled.
         if shell.expire().is_err() {
@@ -1697,6 +1750,18 @@ fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let arg = args.first().map(String::as_str).unwrap_or("");
     let exe = std::env::current_exe().unwrap();
+    if arg == "--view" {
+        use std::os::windows::process::CommandExt;
+        if std::process::Command::new(exe.with_file_name("StepThumbsEngine.exe"))
+            .args(std::env::args_os().skip(1))
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .is_err()
+        {
+            std::process::exit(1);
+        }
+        return;
+    }
     if matches!(
         arg,
         "--render-test"
@@ -1705,6 +1770,7 @@ fn main() {
             | "--promotion-test"
             | "--hooks-self-test"
             | "--restore-hooks"
+            | "--restore-viewer-hooks"
     ) {
         use std::os::windows::process::CommandExt;
         let code = std::process::Command::new(exe.with_file_name("StepThumbsEngine.exe"))
@@ -1800,6 +1866,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_retry_doubles_then_stops_within_an_hour() {
+        let mut retry = TrayRetry::IDLE;
+        let start = 10_000;
+        let mut now = start;
+        for expected in [1000, 2000, 4000, 8000, 16_000, 32_000, 64_000, 64_000] {
+            assert_eq!(retry.next_delay(now), Some(expected));
+            now += u64::from(expected);
+        }
+        assert_eq!(retry.next_delay(start + 3_500_000), Some(64_000));
+        assert_eq!(retry.next_delay(start + 3_590_000), None);
+        assert_eq!(retry.next_delay(start + 3_600_001), None);
+    }
+
     #[test]
     fn failed_watch_recovers_and_removes_its_retry_timer() {
         let folder = std::env::temp_dir().join(format!(
@@ -1812,7 +1893,7 @@ mod tests {
         ));
         assert!(!folder.exists());
         unsafe {
-            // This executable has one host-state test; no tray or renderer runs.
+            // This test uses the host state without running the tray or renderer.
             let s = state();
             let path = common::wide(&folder);
             s.watch[0].path = copy_text(s, path.as_ptr(), path.len() - 1);

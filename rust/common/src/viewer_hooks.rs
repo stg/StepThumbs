@@ -1,0 +1,154 @@
+use anyhow::{Result, ensure};
+use std::{io::ErrorKind, path::Path};
+use winreg::{RegKey, RegValue, enums::*};
+
+const ID: &str = "StepThumbs.Viewer";
+const NAME: &str = "StepThumbs Viewer";
+const CLASS: &str = r"Software\Classes\StepThumbs.Viewer";
+const CAPABILITIES: &str = r"Software\StepThumbs\Viewer\Capabilities";
+const REGISTERED: &str = r"Software\RegisteredApplications";
+const COMMAND: &str = r"Software\Classes\StepThumbs.Viewer\shell\open\command";
+
+fn open_with(extension: &str) -> String {
+    format!(r"Software\Classes\{extension}\OpenWithProgids")
+}
+
+fn command(launcher: &Path) -> String {
+    format!("\"{}\" --view \"%1\"", launcher.display())
+}
+
+pub fn registered(extension: &str) -> bool {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(open_with(extension))
+        .and_then(|key| key.get_raw_value(ID))
+        .is_ok()
+}
+
+pub fn install(selected: &[String], launcher: &Path) -> Result<()> {
+    ensure!(
+        selected
+            .iter()
+            .all(|ext| crate::hooks::EXTENSIONS.contains(&ext.as_str())),
+        "Unsupported viewer file type."
+    );
+    write_registration(&RegKey::predef(HKEY_CURRENT_USER), selected, launcher)?;
+    unsafe {
+        use windows_sys::Win32::UI::Shell::*;
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    }
+    Ok(())
+}
+
+fn write_registration(root: &RegKey, selected: &[String], launcher: &Path) -> Result<()> {
+    if !selected.is_empty() {
+        let (class, _) = root.create_subkey(CLASS)?;
+        class.set_value("", &"StepThumbs 3D model")?;
+        class
+            .create_subkey("DefaultIcon")?
+            .0
+            .set_value("", &format!("\"{}\",0", launcher.display()))?;
+        root.create_subkey(COMMAND)?
+            .0
+            .set_value("", &command(launcher))?;
+        let (app, _) = root.create_subkey(CAPABILITIES)?;
+        app.set_value("ApplicationName", &NAME)?;
+        app.set_value(
+            "ApplicationDescription",
+            &"Inspect STEP, STL and GLB models.",
+        )?;
+        root.create_subkey(REGISTERED)?
+            .0
+            .set_value(NAME, &CAPABILITIES)?;
+    }
+    for extension in crate::hooks::EXTENSIONS {
+        let key = open_with(extension);
+        let capabilities = format!(r"{CAPABILITIES}\FileAssociations");
+        if selected.iter().any(|chosen| chosen == extension) {
+            let value = RegValue {
+                bytes: Vec::new(),
+                vtype: REG_NONE,
+            };
+            root.create_subkey(&key)?.0.set_raw_value(ID, &value)?;
+            root.create_subkey(&capabilities)?
+                .0
+                .set_value(extension, &ID)?;
+        } else {
+            remove_value(root, &key, ID)?;
+            remove_value(root, &capabilities, extension)?;
+        }
+    }
+    if selected.is_empty() {
+        remove_value(root, REGISTERED, NAME)?;
+        for key in [CLASS, CAPABILITIES] {
+            if let Err(error) = root.delete_subkey_all(key)
+                && error.kind() != ErrorKind::NotFound
+            {
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn remove_for(launcher: &Path) -> Result<()> {
+    let active = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(COMMAND)
+        .and_then(|key| key.get_value::<String, _>(""));
+    if active.is_ok_and(|value| value.eq_ignore_ascii_case(&command(launcher))) {
+        install(&[], launcher)?;
+    }
+    Ok(())
+}
+
+fn remove_value(root: &RegKey, path: &str, name: &str) -> Result<()> {
+    match root
+        .open_subkey_with_flags(path, KEY_SET_VALUE)
+        .and_then(|key| key.delete_value(name))
+    {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registering_and_removing_a_viewer_preserves_other_handlers() -> Result<()> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let path = format!(
+            r"Software\StepThumbs\ViewerRegistrationTest-{}",
+            std::process::id()
+        );
+        let result = (|| -> Result<()> {
+            let (root, _) = hkcu.create_subkey(&path)?;
+            let extension = open_with(".step");
+            let (existing, _) = root.create_subkey(&extension)?;
+            existing.set_value("Example.Cad", &"")?;
+            let launcher = Path::new(r"C:\Example Folder\StepThumbs.exe");
+            write_registration(&root, &[".step".into(), ".stl".into()], launcher)?;
+            assert!(existing.get_raw_value(ID).is_ok());
+            assert_eq!(
+                root.open_subkey(COMMAND)?.get_value::<String, _>("")?,
+                r#""C:\Example Folder\StepThumbs.exe" --view "%1""#
+            );
+            write_registration(&root, &[".stl".into()], launcher)?;
+            assert!(existing.get_raw_value(ID).is_err());
+            assert!(existing.get_raw_value("Example.Cad").is_ok());
+            write_registration(&root, &[], launcher)?;
+            assert!(root.open_subkey(COMMAND).is_err());
+            Ok(())
+        })();
+        let cleanup = hkcu.delete_subkey_all(&path);
+        result?;
+        cleanup?;
+        Ok(())
+    }
+}
