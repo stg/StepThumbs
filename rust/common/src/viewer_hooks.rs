@@ -24,6 +24,90 @@ pub fn registered(extension: &str) -> bool {
         .is_ok()
 }
 
+pub fn default_application(extension: &str) -> Option<String> {
+    let id = default_progid(extension)?;
+    if id.eq_ignore_ascii_case(ID) {
+        Some(NAME.into())
+    } else {
+        association_string(
+            extension,
+            windows_sys::Win32::UI::Shell::ASSOCSTR_FRIENDLYAPPNAME,
+            None,
+        )
+        .or(Some(id))
+    }
+}
+
+fn default_progid(extension: &str) -> Option<String> {
+    association_string(
+        extension,
+        windows_sys::Win32::UI::Shell::ASSOCSTR_PROGID,
+        None,
+    )
+}
+
+pub(crate) fn association_string(
+    extension: &str,
+    kind: windows_sys::Win32::UI::Shell::ASSOCSTR,
+    extra: Option<&str>,
+) -> Option<String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::Shell::{ASSOCF_NONE, AssocQueryStringW};
+
+    let extension = crate::wide(extension);
+    let extra = extra.map(crate::wide);
+    let extra_ptr = extra.as_ref().map_or_else(null, |extra| extra.as_ptr());
+    let mut length = 0;
+    unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            kind,
+            extension.as_ptr(),
+            extra_ptr,
+            null_mut(),
+            &mut length,
+        );
+    }
+    if length == 0 {
+        return None;
+    }
+    let mut value = vec![0; length as usize];
+    let result = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            kind,
+            extension.as_ptr(),
+            extra_ptr,
+            value.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    let value = String::from_utf16_lossy(
+        &value[..value.iter().position(|&n| n == 0).unwrap_or(value.len())],
+    );
+    (!value.is_empty()).then_some(value)
+}
+
+pub fn default_apps_uri() -> &'static str {
+    let current_build = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"Software\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|key| key.get_value::<String, _>("CurrentBuildNumber"))
+        .ok()
+        .and_then(|build| build.parse::<u32>().ok());
+    let viewer_available = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(REGISTERED)
+        .and_then(|key| key.get_value::<String, _>(NAME))
+        .is_ok();
+    if viewer_available && current_build.is_some_and(|build| build >= 22000) {
+        "ms-settings:defaultapps?registeredAppUser=StepThumbs%20Viewer"
+    } else {
+        "ms-settings:defaultapps"
+    }
+}
+
 pub fn install(selected: &[String], launcher: &Path) -> Result<()> {
     ensure!(
         selected

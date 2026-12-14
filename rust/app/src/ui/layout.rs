@@ -11,8 +11,9 @@ use windows_sys::Win32::{
 };
 
 pub const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-pub const WIDTH: i32 = 646;
-pub const HEIGHT: i32 = 369;
+pub const WIDTH: i32 = 674;
+pub const HEIGHT: i32 = 416;
+pub const COMPACT_HEIGHT: i32 = 286;
 thread_local! {
     static DPI: Cell<u32> = const { Cell::new(96) };
     static CONTROLS: RefCell<Vec<(HWND,[i32;4])>> = const { RefCell::new(Vec::new()) };
@@ -21,6 +22,9 @@ thread_local! {
 }
 pub fn dpi() -> u32 {
     DPI.get()
+}
+pub fn height() -> i32 {
+    CLIENT_HEIGHT.get()
 }
 pub fn scale(value: i32, dpi: u32) -> i32 {
     ((value as i64 * dpi as i64 + 48) / 96) as i32
@@ -229,9 +233,10 @@ pub unsafe fn show(hwnd: HWND) {
                 SW_SHOW
             },
         );
-        // The first ShowWindow call can inherit SW_HIDE from a quiet launcher.
-        // Consume that startup override before presenting an explicitly requested UI.
-        if IsWindowVisible(hwnd) == 0 {
+        // The first ShowWindow call can inherit a hidden or minimized launcher state.
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else if IsWindowVisible(hwnd) == 0 {
             ShowWindow(hwnd, SW_SHOW);
         }
         SetForegroundWindow(hwnd);

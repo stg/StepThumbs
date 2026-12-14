@@ -3,6 +3,7 @@
 mod cache_index;
 mod hooks_test;
 mod import_worker;
+mod install_cleanup;
 mod journal;
 mod monitor;
 mod preview;
@@ -1046,15 +1047,27 @@ fn serve(broker: Arc<Broker>) -> Result<()> {
     }
 }
 fn main() -> Result<()> {
-    let args = std::env::args().collect::<Vec<_>>();
-    if args.get(1).map(String::as_str) == Some("--view") {
-        return viewer::run(
-            std::env::args_os()
-                .nth(2)
-                .context("Expected a model path")?
-                .into(),
-        );
+    let command = std::env::args_os().nth(1);
+    if command.as_deref() == Some(std::ffi::OsStr::new("--view")) {
+        return viewer::run(std::env::args_os().nth(2).map(PathBuf::from));
     }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--prune-installs")) {
+        return install_cleanup::run();
+    }
+    #[cfg(debug_assertions)]
+    if command.as_deref() == Some(std::ffi::OsStr::new("--preview-config")) {
+        let folder = std::env::current_exe()?.with_file_name("configuration-preview-data");
+        fs::create_dir_all(&folder)?;
+        let copy = folder.join("settings.json");
+        let original = common::data_dir().join("settings.json");
+        if !copy.exists() && original.is_file() {
+            fs::copy(original, copy)?;
+        }
+        // Set the preview data directory before starting any engine threads.
+        unsafe { std::env::set_var("STEPTHUMBNAIL_DATA_DIR", &folder) };
+        return ui::run_configuration_preview(Broker::new());
+    }
+    let args = std::env::args().collect::<Vec<_>>();
     if args.get(1).map(String::as_str) == Some("--engine") {
         runtime::init(
             args.get(2).and_then(|v| v.parse().ok()).unwrap_or(0),

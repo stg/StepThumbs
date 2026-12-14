@@ -1,5 +1,6 @@
 use super::*;
 use common::config::{LightingPreset, SurfaceFinish};
+use windows_sys::Win32::System::SystemServices::SS_ENDELLIPSIS;
 use windows_sys::Win32::UI::Controls::*;
 
 const LIGHTING_OPTIONS: [(LightingPreset, &str); 3] = [
@@ -160,6 +161,91 @@ pub(super) unsafe fn rendering_changed() -> bool {
             .any(|(&field, value)| check(field) != value)
 }
 
+const LEFT: i32 = 14;
+const RIGHT: i32 = 334;
+const COLUMN_WIDTH: i32 = 300;
+const FOOTER: i32 = 328;
+
+unsafe extern "system" fn page_dialog(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> isize {
+    if matches!(message, WM_COMMAND | WM_DRAWITEM) {
+        SendMessageW(GetParent(hwnd), message, wp, lp);
+        return 1;
+    }
+    0
+}
+
+unsafe fn create_page(parent: HWND) -> HWND {
+    #[repr(C, align(4))]
+    struct Template {
+        dialog: DLGTEMPLATE,
+        menu: u16,
+        class: u16,
+        title: u16,
+    }
+    let template = Template {
+        dialog: DLGTEMPLATE {
+            style: WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL as u32,
+            dwExtendedStyle: WS_EX_CONTROLPARENT,
+            cdit: 0,
+            x: 0,
+            y: 0,
+            cx: 0,
+            cy: 0,
+        },
+        menu: 0,
+        class: 0,
+        title: 0,
+    };
+    let hwnd = CreateDialogIndirectParamW(
+        GetModuleHandleW(null()),
+        &template.dialog,
+        parent,
+        Some(page_dialog),
+        0,
+    );
+    assert!(!hwnd.is_null(), "Could not create the Configuration page");
+    const ETDT_ENABLETAB: u32 = 0x06;
+    EnableThemeDialogTexture(hwnd, ETDT_ENABLETAB);
+    hwnd
+}
+
+pub unsafe fn layout_pages(tabs: HWND, pages: [HWND; 4]) {
+    let mut display: RECT = std::mem::zeroed();
+    GetClientRect(tabs, &mut display);
+    SendMessageW(tabs, TCM_ADJUSTRECT, 0, &mut display as *mut _ as LPARAM);
+    // Keep the tab strip and pages as siblings so both remain keyboard-accessible.
+    MapWindowPoints(tabs, GetParent(tabs), (&mut display as *mut RECT).cast(), 2);
+    for page in pages {
+        SetWindowPos(
+            page,
+            HWND_TOP,
+            display.left,
+            display.top,
+            display.right - display.left,
+            display.bottom - display.top,
+            SWP_NOACTIVATE | SWP_NOREDRAW,
+        );
+    }
+}
+
+unsafe fn label(parent: HWND, text: &str, x: i32, y: i32, width: i32) -> HWND {
+    control(parent, "STATIC", text, 0, x, y, width, 18, 0)
+}
+
+unsafe fn group(parent: HWND, title: &str, x: i32, y: i32, width: i32, height: i32) {
+    control(
+        parent,
+        "BUTTON",
+        title,
+        BS_GROUPBOX as u32,
+        x,
+        y,
+        width,
+        height,
+        0,
+    );
+}
+
 pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     let init = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -170,15 +256,15 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         hwnd,
         "SysTabControl32",
         "",
-        TCS_FIXEDWIDTH,
-        10,
-        8,
-        510,
-        25,
+        WS_CLIPSIBLINGS,
+        12,
+        12,
+        layout::WIDTH - 24,
+        layout::height() - 24,
         9,
     );
-    for (i, name) in ["Activity", "Settings", "File types", "Rendering"]
-        .iter()
+    for (i, name) in ["Activity", "Settings", "File types", "Thumbnails"]
+        .into_iter()
         .enumerate()
     {
         let mut name = common::wide(name);
@@ -187,323 +273,338 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
             pszText: name.as_mut_ptr(),
             ..std::mem::zeroed()
         };
-        SendMessageW(tabs, TCM_INSERTITEMW, i, &item as *const _ as isize);
+        SendMessageW(tabs, TCM_INSERTITEMW, i, &item as *const _ as LPARAM);
     }
-    tab_size(tabs);
-    control(
+    let version = control(
         hwnd,
         "STATIC",
         concat!("v", env!("CARGO_PKG_VERSION")),
         windows_sys::Win32::System::SystemServices::SS_RIGHT
             | windows_sys::Win32::System::SystemServices::SS_CENTERIMAGE,
-        536,
-        8,
+        layout::WIDTH - 108,
+        12,
         96,
-        25,
+        20,
         8,
     );
-    let mut pages: [Vec<HWND>; 4] = Default::default();
-    let mut add = |p: usize, h| {
-        pages[p].push(h);
-        h
-    };
-    let labels = add(0, control(hwnd, "STATIC", "", 0, 14, 46, 618, 110, 0));
-    add(
+    SetWindowPos(
+        version,
+        HWND_TOP,
         0,
-        control(hwnd, "STATIC", "Recent activity", 0, 14, 161, 618, 18, 0),
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
     );
-    let recent = add(
+
+    let pages = std::array::from_fn(|_| create_page(hwnd));
+    let [activity, settings, file_types, thumbnails] = pages;
+    layout_pages(tabs, pages);
+
+    let labels = control(activity, "STATIC", "", 0, LEFT, 14, 620, 112, 0);
+    group(activity, "Recent activity", LEFT, 138, 620, 176);
+    let recent = control(
+        activity,
+        "EDIT",
+        "",
+        WS_BORDER
+            | ES_MULTILINE as u32
+            | ES_READONLY as u32
+            | ES_AUTOHSCROLL as u32
+            | WS_HSCROLL
+            | WS_VSCROLL,
+        LEFT + 10,
+        156,
+        600,
+        148,
         0,
-        control(
-            hwnd,
-            "EDIT",
+    );
+    button(activity, "Open cache folder", LEFT, FOOTER, 126, 105);
+    button(activity, "Rescan folders", LEFT + 134, FOOTER, 108, 106);
+    button(activity, "Retry failed", LEFT + 250, FOOTER, 96, 107);
+    button(activity, "Clear cache…", LEFT + 354, FOOTER, 100, 108);
+
+    let paths: [(HWND, HWND); 2] = std::array::from_fn(|i| {
+        let (heading, values) = [
+            ("Monitored folders", &cfg.roots),
+            ("Excluded folders", &cfg.exclude),
+        ][i];
+        let x = [LEFT, RIGHT][i];
+        group(settings, heading, x, 12, COLUMN_WIDTH, 149);
+        let list = control(
+            settings,
+            "LISTBOX",
             "",
-            WS_BORDER
-                | ES_MULTILINE as u32
-                | ES_READONLY as u32
-                | ES_AUTOHSCROLL as u32
-                | WS_HSCROLL
-                | WS_VSCROLL,
-            14,
-            181,
-            618,
-            138,
-            0,
-        ),
-    );
-    add(0, button(hwnd, "Open cache folder", 14, 333, 126, 105));
-    add(0, button(hwnd, "Rescan folders", 148, 333, 108, 106));
-    add(0, button(hwnd, "Retry failed", 264, 333, 96, 107));
-    add(0, button(hwnd, "Clear cache…", 368, 333, 100, 108));
-    let mut paths = Vec::new();
-    for (i, (label, values)) in [
-        ("Monitored folders", &cfg.roots),
-        ("Excluded folders", &cfg.exclude),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let x = 14 + i as i32 * 318;
-        add(1, control(hwnd, "STATIC", label, 0, x, 45, 300, 18, 0));
-        let list = add(
-            1,
-            control(
-                hwnd,
-                "LISTBOX",
-                "",
-                WS_BORDER
-                    | WS_VSCROLL
-                    | WS_HSCROLL
-                    | LBS_NOTIFY as u32
-                    | LBS_NOINTEGRALHEIGHT as u32,
-                x,
-                65,
-                300,
-                123,
-                50 + i,
-            ),
+            WS_BORDER | WS_VSCROLL | WS_HSCROLL | LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32,
+            x + 10,
+            30,
+            COLUMN_WIDTH - 20,
+            92,
+            50 + i,
         );
         for value in values {
             list_add(list, value);
         }
-        add(1, button(hwnd, "Add…", x, 194, 70, 52 + i * 2));
-        let remove = add(1, button(hwnd, "Remove", x + 76, 194, 70, 53 + i * 2));
+        button(settings, "Add…", x + 10, 128, 70, 52 + i * 2);
+        let remove = button(settings, "Remove", x + 88, 128, 70, 53 + i * 2);
         EnableWindow(remove, 0);
-        paths.push((list, remove));
-    }
-    add(
-        1,
-        control(
-            hwnd,
-            "STATIC",
-            "Exclusions affect preflight only; Explorer can still request these thumbnails.",
-            0,
-            14,
-            226,
-            618,
-            18,
-            0,
-        ),
+        (list, remove)
+    });
+    label(
+        settings,
+        "Exclusions affect preflight only. Explorer can still request these thumbnails.",
+        LEFT,
+        169,
+        620,
     );
-    add(
-        1,
-        control(hwnd, "STATIC", "Background workers", 0, 14, 257, 126, 18, 0),
-    );
-    let workers = add(
-        1,
-        control(
-            hwnd,
-            "EDIT",
-            &cfg.background_workers.to_string(),
-            WS_BORDER | ES_NUMBER as u32,
-            142,
-            253,
-            64,
-            22,
-            0,
-        ),
-    );
-    add(
-        1,
-        control(hwnd, "STATIC", "Cache limit (MiB)", 0, 332, 257, 126, 18, 0),
-    );
-    let limit = add(
-        1,
-        control(
-            hwnd,
-            "EDIT",
-            &cfg.max_cache_mb.to_string(),
-            WS_BORDER | ES_NUMBER as u32,
-            460,
-            253,
-            90,
-            22,
-            0,
-        ),
-    );
-    add(
-        1,
-        control(
-            hwnd,
-            "STATIC",
-            "Max model size (MiB)",
-            0,
-            14,
-            285,
-            126,
-            18,
-            0,
-        ),
-    );
-    let max_file = add(
-        1,
-        control(
-            hwnd,
-            "EDIT",
-            &cfg.max_file_mb.to_string(),
-            WS_BORDER | ES_NUMBER as u32,
-            142,
-            281,
-            64,
-            22,
-            0,
-        ),
-    );
-    add(
-        1,
-        control(
-            hwnd,
-            "STATIC",
-            "0 = unlimited for both size limits.",
-            0,
-            332,
-            285,
-            300,
-            18,
-            0,
-        ),
-    );
-    let startup = add(
-        1,
-        control(
-            hwnd,
-            "BUTTON",
-            "Start with Windows",
-            BS_AUTOCHECKBOX as u32,
-            14,
-            308,
-            180,
-            20,
-            0,
-        ),
-    );
-    checked(startup, common::hooks::startup_enabled());
-    add(
-        1,
-        control(
-            hwnd,
-            "STATIC",
-            "More workers use more RAM while preparing models.",
-            0,
+    group(settings, "Resource limits", LEFT, 195, 620, 91);
+    let [workers, limit, max_file] = [
+        (
+            "Background workers",
+            cfg.background_workers.to_string(),
+            LEFT + 10,
             214,
-            310,
-            418,
-            18,
-            0,
+            62,
         ),
+        (
+            "Cache limit (MiB)",
+            cfg.max_cache_mb.to_string(),
+            RIGHT + 10,
+            214,
+            61,
+        ),
+        (
+            "Max model size (MiB)",
+            cfg.max_file_mb.to_string(),
+            LEFT + 10,
+            243,
+            63,
+        ),
+    ]
+    .map(|(name, value, x, y, id)| {
+        label(settings, name, x, y + 3, 134);
+        control(
+            settings,
+            "EDIT",
+            &value,
+            WS_BORDER | ES_NUMBER as u32,
+            x + 138,
+            y,
+            80,
+            22,
+            id,
+        )
+    });
+    label(
+        settings,
+        "0 = unlimited for both size limits.",
+        RIGHT + 10,
+        246,
+        275,
     );
-    add(1, button(hwnd, "Save settings", 14, 333, 108, 40));
+    label(
+        settings,
+        "More workers use more RAM while preparing models.",
+        LEFT + 10,
+        265,
+        300,
+    );
+    let startup = control(
+        settings,
+        "BUTTON",
+        "Start with Windows",
+        BS_AUTOCHECKBOX as u32,
+        LEFT,
+        296,
+        180,
+        22,
+        64,
+    );
+    checked(
+        startup,
+        if configuration_preview() {
+            cfg.start_with_windows
+        } else {
+            common::hooks::startup_enabled()
+        },
+    );
+    let save_settings = button(settings, "Save settings", LEFT, FOOTER, 108, 40);
+    let settings_status = label(settings, "", LEFT + 120, FOOTER + 4, 500);
+
+    group(
+        file_types,
+        "Thumbnail providers",
+        LEFT,
+        12,
+        COLUMN_WIDTH,
+        150,
+    );
+    group(
+        file_types,
+        "Viewer associations",
+        RIGHT,
+        12,
+        COLUMN_WIDTH,
+        150,
+    );
+    for (title, x, width) in [
+        ("Current provider", LEFT + 78, 210),
+        ("In Open with", RIGHT + 74, 80),
+        ("Windows default", RIGHT + 158, 132),
+    ] {
+        label(file_types, title, x, 34, width);
+    }
     let mut hooks = [null_mut(); 4];
     let mut viewer_hooks = [null_mut(); 4];
-    add(
-        2,
-        control(hwnd, "STATIC", "Thumbnail providers", 0, 22, 43, 290, 18, 0),
-    );
-    add(
-        2,
-        control(
-            hwnd,
-            "STATIC",
-            "Viewer associations",
-            0,
-            339,
-            43,
-            282,
-            18,
-            0,
-        ),
-    );
-    let fresh = !common::data_dir()
-        .join("previous-associations.json")
-        .exists();
+    let mut hook_status = [null_mut(); 4];
+    let mut viewer_status = [null_mut(); 4];
+    let mut default_apps = [null_mut(); 4];
+    let fresh = !configuration_preview()
+        && !common::data_dir()
+            .join("previous-associations.json")
+            .exists();
     for (i, ext) in common::hooks::EXTENSIONS.iter().enumerate() {
-        hooks[i] = add(
-            2,
-            control(
-                hwnd,
-                "BUTTON",
-                &format!("{}    {}", ext, common::hooks::status(ext).provider),
-                BS_AUTOCHECKBOX as u32,
-                22,
-                68 + i as i32 * 28,
-                294,
-                22,
-                0,
-            ),
+        let y = 52 + i as i32 * 25;
+        hooks[i] = control(
+            file_types,
+            "BUTTON",
+            ext,
+            BS_AUTOCHECKBOX as u32,
+            LEFT + 10,
+            y,
+            64,
+            22,
+            120 + i,
         );
         checked(
             hooks[i],
             common::hooks::status(ext).ours || (fresh && i < 2),
         );
-        viewer_hooks[i] = add(
-            2,
-            control(
-                hwnd,
-                "BUTTON",
-                ext,
-                BS_AUTOCHECKBOX as u32,
-                339,
-                68 + i as i32 * 28,
-                282,
-                22,
-                0,
-            ),
+        viewer_hooks[i] = control(
+            file_types,
+            "BUTTON",
+            ext,
+            BS_AUTOCHECKBOX as u32,
+            RIGHT + 10,
+            y,
+            64,
+            22,
+            124 + i,
         );
         checked(viewer_hooks[i], common::viewer_hooks::registered(ext));
+        hook_status[i] = control(
+            file_types,
+            "STATIC",
+            "",
+            SS_ENDELLIPSIS,
+            LEFT + 78,
+            y + 3,
+            210,
+            18,
+            0,
+        );
+        viewer_status[i] = label(file_types, "", RIGHT + 74, y + 3, 80);
+        default_apps[i] = control(
+            file_types,
+            "STATIC",
+            "",
+            SS_ENDELLIPSIS,
+            RIGHT + 158,
+            y + 3,
+            132,
+            18,
+            0,
+        );
     }
-    add(
-        2,
-        button(hwnd, "Install selected preview hooks", 22, 190, 218, 41),
+    let file_footer = if COMPACT.load(Ordering::Relaxed) {
+        200
+    } else {
+        FOOTER
+    };
+    label(
+        file_types,
+        "Choose the default viewer in Windows.",
+        RIGHT,
+        172,
+        COLUMN_WIDTH,
     );
-    add(
-        2,
-        button(hwnd, "Register selected types", 339, 190, 174, 43),
+    let file_types_status = label(file_types, "", LEFT, 172, COLUMN_WIDTH);
+    let apply_hooks = button(
+        file_types,
+        "Install selected preview hooks",
+        LEFT,
+        file_footer,
+        218,
+        41,
     );
-    add(2, button(hwnd, "Default apps", 522, 190, 100, 44));
+    let apply_viewer_hooks = button(
+        file_types,
+        "Register selected types",
+        RIGHT,
+        file_footer,
+        174,
+        43,
+    );
+    button(
+        file_types,
+        "Default apps",
+        RIGHT + 182,
+        file_footer,
+        118,
+        44,
+    );
+
     let saved_rendering = RenderingInputs::from_config(cfg);
     let mut fields = [null_mut(); 14];
     let mut field_labels = [null_mut(); 14];
+    group(thumbnails, "Appearance", LEFT, 12, 340, 130);
+    group(thumbnails, "Effects", LEFT, 150, 340, 70);
+    group(thumbnails, "Lighting and view", LEFT, 228, 340, 92);
+    let field_x = 114;
+    let label_width = field_x - 24 - 4;
+    let colour_width = 78;
+    let second_column_x = 222;
     let positions = [
-        (0, "Renderer", 14, 48, 126, 142, 44, 198),
-        (10, "Lighting", 14, 76, 54, 72, 72, 108),
-        (13, "Surface", 195, 76, 54, 252, 72, 100),
-        (1, "Background", 14, 108, 126, 142, 104, 88),
-        (2, "Strength", 142, 164, 52, 197, 160, 47),
-        (3, "Radius", 253, 164, 42, 295, 160, 45),
-        (4, "Darkness", 142, 192, 52, 197, 188, 47),
-        (5, "Width", 253, 192, 42, 295, 188, 45),
-        (6, "Ambient brightness", 14, 224, 126, 142, 220, 58),
-        (7, "Intensity", 214, 224, 64, 282, 220, 58),
-        (8, "Light direction", 14, 252, 88, 104, 248, 92),
-        (9, "Light colour", 206, 252, 90, 298, 248, 54),
-        (12, "Model view", 14, 280, 88, 104, 276, 92),
-        (11, "Default colour", 206, 280, 90, 298, 276, 54),
+        (0, "Renderer", 24, label_width, field_x, 30, 96),
+        (10, "Lighting", 24, label_width, field_x, 56, 96),
+        (13, "Surface", second_column_x, 48, 274, 56, 70),
+        (1, "Background", 24, label_width, field_x, 82, colour_width),
+        (
+            11,
+            "Default colour",
+            24,
+            label_width,
+            field_x,
+            108,
+            colour_width,
+        ),
+        (2, "Strength", 148, 48, 198, 166, 45),
+        (3, "Radius", 251, 43, 296, 166, 48),
+        (4, "Darkness", 148, 48, 198, 192, 45),
+        (5, "Width", 251, 43, 296, 192, 48),
+        (6, "Ambient light", 24, label_width, field_x, 244, 50),
+        (7, "Intensity", second_column_x, 68, 294, 244, 50),
+        (8, "Light direction", 24, label_width, field_x, 268, 90),
+        (9, "Light colour", second_column_x, 68, 294, 268, 50),
+        (12, "Model view", 24, label_width, field_x, 292, 90),
     ];
-    for (i, name, lx, ly, lw, x, y, w) in positions {
+    for (i, name, label_x, label_width, x, y, w) in positions {
         let is_combo = matches!(i, 0 | 10 | 13);
-        field_labels[i] = add(3, control(hwnd, "STATIC", name, 0, lx, ly, lw, 18, 0));
-        fields[i] = add(
-            3,
-            control(
-                hwnd,
-                if is_combo { "COMBOBOX" } else { "EDIT" },
-                "",
-                if is_combo {
-                    CBS_DROPDOWNLIST as u32 | WS_VSCROLL
-                } else {
-                    WS_BORDER
-                        | if i == 8 || i == 12 {
-                            ES_AUTOHSCROLL as u32
-                        } else {
-                            0
-                        }
-                },
-                x,
-                y,
-                w,
-                if is_combo { 180 } else { 22 },
-                200 + i,
-            ),
+        field_labels[i] = label(thumbnails, name, label_x, y + 3, label_width);
+        fields[i] = control(
+            thumbnails,
+            if is_combo { "COMBOBOX" } else { "EDIT" },
+            "",
+            if is_combo {
+                CBS_DROPDOWNLIST as u32 | WS_VSCROLL
+            } else {
+                WS_BORDER | ES_AUTOHSCROLL as u32
+            },
+            x,
+            y,
+            w,
+            if is_combo { 180 } else { 22 },
+            200 + i,
         );
     }
     combo(fields[0], &["Look", "F3D"]);
@@ -537,51 +638,71 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
             let tool = TTTOOLINFOW {
                 cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
                 uFlags: TTF_IDISHWND | TTF_SUBCLASS,
-                hwnd,
+                hwnd: thumbnails,
                 uId: fields[index] as usize,
                 lpszText: text.cast_mut(),
                 ..std::mem::zeroed()
             };
-            SendMessageW(tooltip, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
+            SendMessageW(tooltip, TTM_ADDTOOLW, 0, &tool as *const _ as LPARAM);
         }
     }
-    let mut checks = [null_mut(); 4];
-    for (i, (name, x, y, w)) in [
-        ("Transparent", 240, 104, 100),
-        ("Use model colours", 14, 132, 126),
-        ("Ambient occlusion", 14, 160, 126),
-        ("Edges", 14, 188, 126),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        checks[i] = add(
-            3,
-            control(
-                hwnd,
-                "BUTTON",
-                name,
-                BS_AUTOCHECKBOX as u32,
-                x,
-                y,
-                w,
-                22,
-                230 + i,
-            ),
-        );
-    }
+    let checks = std::array::from_fn(|i| {
+        let (text, x, y, w) = [
+            ("Transparent", second_column_x, 82, 122),
+            ("Use model colours", second_column_x, 108, 122),
+            ("Ambient occlusion", 24, 166, 122),
+            ("Edges", 24, 192, 122),
+        ][i];
+        control(
+            thumbnails,
+            "BUTTON",
+            text,
+            BS_AUTOCHECKBOX as u32,
+            x,
+            y,
+            w,
+            22,
+            230 + i,
+        )
+    });
     saved_rendering.apply(fields, checks);
-    add(3, button(hwnd, "Save rendering settings", 14, 333, 166, 42));
-    let preview_box = add(
-        3,
-        control(hwnd, "STATIC", "", SS_OWNERDRAW, 362, 44, 270, 260, 80),
+    let save_rendering = button(thumbnails, "Save thumbnail settings", LEFT, FOOTER, 166, 42);
+    let rendering_status = control(
+        thumbnails,
+        "STATIC",
+        "",
+        SS_ENDELLIPSIS,
+        LEFT + 174,
+        FOOTER + 4,
+        166,
+        18,
+        0,
     );
-    let preview_status = add(
-        3,
-        control(hwnd, "STATIC", "", SS_PATHELLIPSIS, 362, 310, 270, 18, 83),
+    let preview_box = control(
+        thumbnails,
+        "STATIC",
+        "",
+        SS_OWNERDRAW,
+        364,
+        12,
+        270,
+        270,
+        80,
     );
-    add(3, button(hwnd, "Load preview file", 362, 333, 138, 81));
-    add(3, button(hwnd, "Use default", 508, 333, 124, 82));
+    let preview_status = control(
+        thumbnails,
+        "STATIC",
+        "",
+        SS_PATHELLIPSIS,
+        364,
+        292,
+        270,
+        18,
+        83,
+    );
+    button(thumbnails, "Load preview file", 364, FOOTER, 138, 81);
+    button(thumbnails, "Use default", 510, FOOTER, 124, 82);
+
     Controls {
         pages,
         tabs,
@@ -594,8 +715,18 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         workers,
         max_file,
         startup,
+        save_settings,
+        settings_status,
         hooks,
         viewer_hooks,
+        hook_status,
+        viewer_status,
+        default_apps,
+        apply_hooks,
+        apply_viewer_hooks,
+        installed_hooks: [false; 4],
+        registered_viewer: [false; 4],
+        file_types_status,
         saved_settings: SettingsInputs {
             paths: [list_values(paths[0].0), list_values(paths[1].0)],
             values: [get(limit), get(workers), get(max_file)],
@@ -607,24 +738,23 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         render_labels: field_labels,
         render_checks: checks,
         saved_rendering,
+        save_rendering,
+        rendering_status,
         preview_box,
         preview_status,
         preview: crate::preview::Preview::new(BROKER.get().unwrap().clone()),
         preview_path: None,
         preview_revision: 0,
+        preview_pending: false,
         preview_pixels: None,
         active_page: None,
     }
 }
+
 unsafe fn combo(h: HWND, values: &[&str]) {
     for value in values {
         SendMessageW(h, CB_ADDSTRING, 0, common::wide(value).as_ptr() as isize);
     }
-}
-pub unsafe fn tab_size(tabs: HWND) {
-    let width = layout::scale(100, layout::dpi()) as u32;
-    let height = layout::scale(24, layout::dpi()) as u32;
-    SendMessageW(tabs, TCM_SETITEMSIZE, 0, ((height << 16) | width) as isize);
 }
 pub unsafe fn list_add(h: HWND, value: &str) {
     if list_values(h).iter().any(|v| v.eq_ignore_ascii_case(value)) {
@@ -690,6 +820,101 @@ pub unsafe fn enable_rendering() {
         EnableWindow(field, look as i32);
     }
 }
+#[derive(Debug)]
+pub(super) struct InvalidField {
+    pub field: usize,
+    pub edit: bool,
+    message: String,
+}
+
+impl std::fmt::Display for InvalidField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for InvalidField {}
+
+fn invalid(field: HWND, edit: bool, message: impl Into<String>) -> anyhow::Error {
+    InvalidField {
+        field: field as usize,
+        edit,
+        message: message.into(),
+    }
+    .into()
+}
+
+unsafe fn number<T>(
+    field: HWND,
+    range: std::ops::RangeInclusive<T>,
+    label: &str,
+) -> anyhow::Result<T>
+where
+    T: std::str::FromStr + std::fmt::Display + PartialOrd,
+{
+    get(field)
+        .trim()
+        .parse::<T>()
+        .ok()
+        .filter(|value| range.contains(value))
+        .ok_or_else(|| {
+            invalid(
+                field,
+                true,
+                format!(
+                    "{label} must be between {} and {}.",
+                    range.start(),
+                    range.end()
+                ),
+            )
+        })
+}
+
+unsafe fn colour(field: HWND) -> anyhow::Result<String> {
+    let value = get(field);
+    if value.len() == 7 && value.starts_with('#') && u32::from_str_radix(&value[1..], 16).is_ok() {
+        Ok(value)
+    } else {
+        Err(invalid(field, true, "Enter a colour in #RRGGBB format."))
+    }
+}
+
+pub(super) unsafe fn save_settings(s: &Controls) -> anyhow::Result<bool> {
+    let previous = Config::load()?;
+    let mut cfg = previous.clone();
+    cfg.roots = list_values(s.roots);
+    if cfg.roots.is_empty() {
+        return Err(invalid(
+            s.roots,
+            false,
+            "Add at least one monitored folder or drive.",
+        ));
+    }
+    cfg.exclude = list_values(s.exclude);
+    cfg.max_cache_mb = number(s.limit, 0..=1_048_576, "Cache limit")?;
+    cfg.background_workers = number(s.workers, 1..=32, "Background workers")?;
+    cfg.max_file_mb = number(s.max_file, 0..=1_048_576, "Maximum model size")?;
+    cfg.start_with_windows = check(s.startup);
+    cfg.validate()?;
+    let startup_changed =
+        !configuration_preview() && cfg.start_with_windows != s.saved_settings.startup;
+    let launcher = std::env::current_exe()?.with_file_name("StepThumbs.exe");
+    if startup_changed {
+        common::hooks::startup(cfg.start_with_windows, &launcher)?;
+    }
+    if let Err(error) = cfg.save() {
+        if startup_changed {
+            let _ = common::hooks::startup(s.saved_settings.startup, &launcher);
+        }
+        return Err(error);
+    }
+    Ok(cfg.roots != previous.roots
+        || cfg.exclude != previous.exclude
+        || cfg.max_cache_mb != previous.max_cache_mb
+        || cfg.background_workers != previous.background_workers
+        || cfg.max_file_mb != previous.max_file_mb)
+}
+
 pub unsafe fn render_config() -> anyhow::Result<Config> {
     let s = &*STATE;
     let f = &s.render_fields;
@@ -704,11 +929,13 @@ pub unsafe fn render_config() -> anyhow::Result<Config> {
     cfg.transparent = check(c[0]);
     cfg.source_colours = check(c[1]);
     if !cfg.transparent {
-        cfg.background = get(f[1]);
+        cfg.background = colour(f[1])?;
     }
     if cfg.renderer == "look" {
-        cfg.default_model_colour = get(f[11]);
+        cfg.default_model_colour = colour(f[11])?;
         cfg.model_view = get(f[12]);
+        cfg.view_angles()
+            .map_err(|error| invalid(f[12], true, error.to_string()))?;
         cfg.lighting_preset = LIGHTING_OPTIONS
             .get(SendMessageW(f[10], CB_GETCURSEL, 0, 0) as usize)
             .map(|&(preset, _)| preset)
@@ -720,24 +947,42 @@ pub unsafe fn render_config() -> anyhow::Result<Config> {
         cfg.ambient_occlusion = check(c[2]);
         cfg.edges = check(c[3]);
         if cfg.ambient_occlusion {
-            cfg.ao_strength = get(f[2]).parse()?;
-            cfg.ao_radius = get(f[3]).parse()?;
+            cfg.ao_strength = number(f[2], 0.0..=3.0, "AO strength")?;
+            cfg.ao_radius = number(
+                f[3],
+                common::config::MIN_AO_RADIUS..=100.0,
+                "AO radius in pixels",
+            )?;
         }
         if cfg.edges {
-            cfg.edge_strength = get(f[4]).parse()?;
-            cfg.edge_width = get(f[5]).parse()?;
+            cfg.edge_strength = number(f[4], 0.0..=1.0, "Edge darkness")?;
+            cfg.edge_width = number(f[5], 0.25..=16.0, "Edge width in pixels")?;
         }
-        cfg.ambient = get(f[6]).parse()?;
-        cfg.light_intensity = get(f[7]).parse()?;
-        cfg.light_colour = get(f[9]);
+        cfg.ambient = number(f[6], 0.0..=2.0, "Ambient light")?;
+        cfg.light_intensity = number(f[7], 0.0..=10.0, "Light intensity")?;
+        cfg.light_colour = colour(f[9])?;
         if cfg.lighting_preset == LightingPreset::Directional {
             cfg.light_direction = get(f[8]);
+            if !cfg
+                .light_vector()
+                .is_ok_and(|direction| direction != [0.0; 3])
+            {
+                return Err(invalid(
+                    f[8],
+                    true,
+                    "Enter three comma-separated numbers for a non-zero direction.",
+                ));
+            }
         }
     }
     cfg.validate()?;
     Ok(cfg)
 }
-pub unsafe fn pick(hwnd: HWND, folder: bool) -> anyhow::Result<Option<String>> {
+pub unsafe fn pick(
+    hwnd: HWND,
+    folder: bool,
+    title: &str,
+) -> anyhow::Result<Option<std::path::PathBuf>> {
     use windows::{
         Win32::{
             Foundation::HWND as Owner,
@@ -767,11 +1012,7 @@ pub unsafe fn pick(hwnd: HWND, folder: bool) -> anyhow::Result<Option<String>> {
                 FOS_FILEMUSTEXIST
             },
     )?;
-    dialog.SetTitle(if folder {
-        w!("Choose folder")
-    } else {
-        w!("Load preview file")
-    })?;
+    dialog.SetTitle(PCWSTR(common::wide(title).as_ptr()))?;
     if !folder {
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
             pszName: w!("3D models (*.step;*.stp;*.stl;*.glb)"),
@@ -785,7 +1026,8 @@ pub unsafe fn pick(hwnd: HWND, folder: bool) -> anyhow::Result<Option<String>> {
         return Err(e.into());
     }
     let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-    let text = path.to_string();
+    use std::os::windows::ffi::OsStringExt;
+    let text = std::ffi::OsString::from_wide(path.as_wide());
     CoTaskMemFree(Some(path.0 as _));
-    Ok(Some(text?))
+    Ok(Some(text.into()))
 }

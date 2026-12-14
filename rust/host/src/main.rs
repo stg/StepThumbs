@@ -1747,10 +1747,8 @@ unsafe fn main_host() -> u32 {
 }
 
 fn main() {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let arg = args.first().map(String::as_str).unwrap_or("");
     let exe = std::env::current_exe().unwrap();
-    if arg == "--view" {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--view")) {
         use std::os::windows::process::CommandExt;
         if std::process::Command::new(exe.with_file_name("StepThumbsEngine.exe"))
             .args(std::env::args_os().skip(1))
@@ -1762,6 +1760,8 @@ fn main() {
         }
         return;
     }
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let arg = args.first().map(String::as_str).unwrap_or("");
     if matches!(
         arg,
         "--render-test"

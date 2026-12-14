@@ -1,5 +1,5 @@
 //! A settings preview never saves settings or populates the thumbnail cache.
-//! Only the latest request is rendered; the imported scene lives while its tab is open.
+//! Only the latest request is displayed. The scene and renderer live while the tab is open.
 use crate::{Broker, Config, Job, common, import_worker};
 use anyhow::{Context, Result};
 use look::{renderer::WgpuRenderer, scene::CompiledScene};
@@ -21,6 +21,12 @@ struct Request {
     path: PathBuf,
     config: Config,
 }
+struct CachedScene {
+    identity: String,
+    scene: CompiledScene,
+    renderer: Option<WgpuRenderer>,
+}
+
 pub struct Preview {
     tx: mpsc::Sender<Option<Request>>,
     revision: Arc<AtomicU64>,
@@ -35,14 +41,17 @@ impl Preview {
         let reply = Arc::new(Mutex::new(None));
         let (rev, running, out) = (revision.clone(), active.clone(), reply.clone());
         std::thread::spawn(move || {
-            let mut scene: Option<(String, CompiledScene)> = None;
+            let mut cached: Option<CachedScene> = None;
             let mut default_ready = false;
             while let Ok(mut request) = rx.recv() {
                 for next in rx.try_iter() {
+                    if request.is_none() {
+                        cached = None;
+                    }
                     request = next;
                 }
                 let Some(request) = request else {
-                    scene = None;
+                    cached = None;
                     continue;
                 };
                 if rev.load(Ordering::Acquire) != request.revision {
@@ -69,7 +78,7 @@ impl Preview {
                         });
                         *running.lock().unwrap() = Some(job.clone());
                         if request.config.renderer == "f3d" {
-                            scene = None;
+                            cached = None;
                             let image = image::load_from_memory(&crate::render_f3d_bytes(&job)?)?
                                 .to_rgba8();
                             anyhow::ensure!(
@@ -89,26 +98,38 @@ impl Preview {
                             meta.modified()?,
                             import_config.source_colours
                         );
-                        if scene.as_ref().is_none_or(|s| s.0 != identity) {
-                            scene = None;
+                        if cached.as_ref().is_none_or(|s| s.identity != identity) {
+                            cached = None;
                             let mut importer = import_worker::Importer::start(2)?;
                             let imported = importer.import(&job, &broker.state)?;
-                            scene = Some((identity, imported));
+                            cached = Some(CachedScene {
+                                identity,
+                                scene: imported,
+                                renderer: None,
+                            });
                         }
                         if rev.load(Ordering::Acquire) != request.revision {
                             anyhow::bail!("Superseded preview");
                         }
-                        let mut gpu = WgpuRenderer::new()?;
+                        let cached = cached.as_mut().context("No preview scene")?;
+                        if cached.renderer.is_none() {
+                            cached.renderer = Some(WgpuRenderer::new()?);
+                        }
                         crate::render_image(
-                            &mut gpu,
+                            cached.renderer.as_mut().unwrap(),
                             &request.config,
                             &request.path,
-                            &scene.as_ref().context("No preview scene")?.1,
+                            &cached.scene,
                         )
                     },
                 ))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Preview rendering failed")))
                 .map_err(|e| common::brief_error(&e));
+                if result.is_err()
+                    && let Some(cached) = &mut cached
+                {
+                    cached.renderer = None;
+                }
                 *running.lock().unwrap() = None;
                 if rev.load(Ordering::Acquire) == request.revision {
                     *out.lock().unwrap() = Some(Reply {

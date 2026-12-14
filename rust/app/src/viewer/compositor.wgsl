@@ -20,6 +20,7 @@ fn vertex_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32
 }
 
 const MAJOR_LINE_HALF_WIDTH: f32 = 0.73;
+const ORIGIN_LINE_HALF_WIDTH: f32 = MAJOR_LINE_HALF_WIDTH * 1.5;
 
 fn line_coverage(distance_in_pixels: vec2<f32>, half_width: f32) -> f32 {
     return 1.0 - smoothstep(half_width - 0.5, half_width + 0.5,
@@ -65,7 +66,7 @@ fn grid_opacity(uv: vec2<f32>) -> f32 {
     if blend > 0.0 {
         lines += grid_pair(point, footprint, frame.grid_spacing.zw) * blend;
     }
-    let origin_lines = line_coverage(abs(point) / max(footprint, vec2(1e-20)), MAJOR_LINE_HALF_WIDTH) * 0.99;
+    let origin_lines = line_coverage(abs(point) / max(footprint, vec2(1e-20)), ORIGIN_LINE_HALF_WIDTH) * 0.99;
     let fade = exp(-pow(length(delta) / frame.grid.y * 0.75, 1.25));
     let horizon = smoothstep(0.0, 0.06, abs(ray_rate));
     let near_eye = select(1.0, smoothstep(0.0, frame.grid.y * 0.10, distance), perspective);

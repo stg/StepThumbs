@@ -40,6 +40,7 @@ enum Event {
     Wake,
     Track(PathBuf),
     Rescan,
+    RenderingChanged,
     RetryFailed,
     Shutdown(mpsc::SyncSender<()>),
 }
@@ -343,6 +344,13 @@ pub fn rescan() {
         let _ = tx.try_send(Event::Rescan);
     }
 }
+pub fn rendering_changed() {
+    if let Some(tx) = NOTIFY.get().cloned() {
+        std::thread::spawn(move || {
+            let _ = tx.send(Event::RenderingChanged);
+        });
+    }
+}
 pub fn retry_failed() {
     if let Some(tx) = NOTIFY.get() {
         let _ = tx.try_send(Event::RetryFailed);
@@ -449,7 +457,7 @@ fn cleanup_only(cfg: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 fn run(broker: Arc<Broker>) -> anyhow::Result<()> {
-    let cfg = Config::load()?;
+    let mut cfg = Config::load()?;
     if !crate::runtime::enabled() || crate::runtime::cold() {
         crate::cache_index::reconcile();
         if crate::runtime::enabled() {
@@ -911,6 +919,18 @@ fn run(broker: Arc<Broker>) -> anyhow::Result<()> {
                 Event::Rescan => {
                     dirs.extend(cfg.roots_available());
                     dirty = true;
+                }
+                Event::RenderingChanged => {
+                    if let Ok(updated) = Config::load()
+                        && updated.profile() != cfg.profile()
+                    {
+                        cfg = updated;
+                        let now = Instant::now();
+                        files.extend(known.iter().cloned().map(|path| (path, (now, 0))));
+                        changed_active.extend(active_files.iter().cloned());
+                        failed.clear();
+                        dirty = true;
+                    }
                 }
                 Event::RetryFailed => {
                     match crate::cache_index::retry_failures() {

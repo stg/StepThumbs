@@ -43,13 +43,31 @@ pub fn status(ext: &str) -> HookStatus {
         .or_else(|| read(format!(r"SystemFileAssociations\{ext}\shellex\{HANDLER}")))
         .or_else(|| read(ext.into()).and_then(|p| read(format!(r"{p}\shellex\{HANDLER}"))));
     let ours = id.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(CLASS));
-    let provider = if ours {
+    HookStatus {
+        extension: ext.into(),
+        provider: provider_name(id.as_deref()),
+        ours,
+    }
+}
+pub fn current_provider(ext: &str, registered: &HookStatus) -> String {
+    use windows_sys::Win32::UI::Shell::ASSOCSTR_SHELLEXTENSION;
+    crate::viewer_hooks::association_string(ext, ASSOCSTR_SHELLEXTENSION, Some(HANDLER))
+        .map_or_else(
+            || registered.provider.clone(),
+            |id| provider_name(Some(&id)),
+        )
+}
+fn provider_name(id: Option<&str>) -> String {
+    if id.is_some_and(|id| id.eq_ignore_ascii_case(CLASS)) {
         "StepThumbs installed".into()
     } else {
         match id {
             None => "No registered thumbnail provider".into(),
             Some(id) => {
-                let name = read(format!(r"CLSID\{id}")).unwrap_or(id);
+                let name = RegKey::predef(HKEY_CLASSES_ROOT)
+                    .open_subkey(format!(r"CLSID\{id}"))
+                    .and_then(|key| key.get_value::<String, _>(""))
+                    .unwrap_or_else(|_| id.into());
                 if name.to_lowercase().contains("f3d") {
                     "F3D".into()
                 } else {
@@ -57,11 +75,6 @@ pub fn status(ext: &str) -> HookStatus {
                 }
             }
         }
-    };
-    HookStatus {
-        extension: ext.into(),
-        provider,
-        ours,
     }
 }
 pub fn register_component(dll: &Path) -> Result<()> {

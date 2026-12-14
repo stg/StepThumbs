@@ -16,7 +16,7 @@ use look::{
     config::{CameraKind, MaterialMode, UpAxis},
     import_control::ImportControl,
     renderer::{ViewInstances, WgpuRenderer, wgpu},
-    scene::{CompiledScene, compile_scene_for_render_with_units},
+    scene::{Bounds, CompiledScene, compile_scene_for_render_with_units},
     timing::Timings,
 };
 use objects::Objects;
@@ -33,23 +33,41 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT},
+    Graphics::Gdi::{
+        BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST,
+        MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
+    },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         HiDpi::{
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
             SetProcessDpiAwarenessContext,
         },
-        Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+        Input::KeyboardAndMouse::{
+            GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, VK_CONTROL,
+        },
         Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
         WindowsAndMessaging::*,
     },
 };
 
 const MODEL_READY: u32 = WM_APP + 1;
+const OPEN_MODEL: u32 = WM_APP + 2;
 const SHIFT: usize = 0x0004;
 const CONTROL: usize = 0x0008;
 const CAMERA_FOV: f32 = 34.0_f32.to_radians();
+const MIN_WINDOW_SIZE: [f32; 2] = [340.0, 495.0];
+const WINDOW_SIZE_FILE: &str = "viewer-window-size.json";
+
+fn load_layout_setting<T: serde::de::DeserializeOwned>(file: &str) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(common::data_dir().join(file)).ok()?).ok()
+}
+
+fn save_layout_setting(file: &str, value: impl Serialize) {
+    if let Ok(bytes) = serde_json::to_vec(&value) {
+        let _ = common::cache::atomic_write(&common::data_dir().join(file), &bytes);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -95,6 +113,7 @@ impl Grid {
 struct Preferences {
     #[serde(deserialize_with = "Grid::deserialize_preference")]
     grid: Grid,
+    last_grid: Grid,
     units: UnitSystem,
     perspective: bool,
     edge_width: f32,
@@ -108,6 +127,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             grid: Grid::Xy,
+            last_grid: Grid::Xy,
             units: UnitSystem::Metric,
             perspective: false,
             edge_width: 2.5,
@@ -125,10 +145,19 @@ impl Preferences {
     }
 
     fn load() -> Self {
-        let mut settings: Self = std::fs::read(Self::path())
+        Self::load_from(&Self::path())
+    }
+
+    fn load_from(path: &Path) -> Self {
+        let mut settings: Self = std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        if settings.grid != Grid::Off {
+            settings.last_grid = settings.grid;
+        } else if settings.last_grid == Grid::Off {
+            settings.last_grid = Grid::Xy;
+        }
         settings.edge_width = settings.edge_width.clamp(0.0, 16.0);
         settings.ao_radius = if settings.ao_radius > 0.0 {
             settings.ao_radius.clamp(MIN_AO_RADIUS, 100.0)
@@ -139,8 +168,36 @@ impl Preferences {
         settings
     }
 
-    fn save(&self) -> Result<()> {
-        common::cache::atomic_write(&Self::path(), &serde_json::to_vec_pretty(self)?)
+    fn set_grid(&mut self, grid: Grid) {
+        self.grid = grid;
+        if grid != Grid::Off {
+            self.last_grid = grid;
+        }
+    }
+
+    fn save_grid(&self) {
+        let _ = Self::update(|settings| {
+            settings.grid = self.grid;
+            settings.last_grid = self.last_grid;
+        });
+    }
+
+    fn update(change: impl FnOnce(&mut Self)) -> Result<()> {
+        Self::update_at(&Self::path(), change)
+    }
+
+    fn update_at(path: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let mut settings = Self::load_from(path);
+        change(&mut settings);
+        common::cache::atomic_write(path, &serde_json::to_vec_pretty(&settings)?)
     }
 
     fn apply(&self, config: &Config) -> Config {
@@ -161,6 +218,7 @@ struct Camera {
     angle: Vec2,
     zoom: f32,
     pivot_offset: Vec3,
+    focus_radius: Option<f32>,
 }
 
 impl Default for Camera {
@@ -172,6 +230,7 @@ impl Default for Camera {
             ),
             zoom: 1.0,
             pivot_offset: Vec3::ZERO,
+            focus_radius: None,
         }
     }
 }
@@ -188,7 +247,17 @@ impl Camera {
 
     fn half_height(&self, radius: f32, size: [u32; 2]) -> f32 {
         let aspect = size[0] as f32 / size[1] as f32;
+        let radius = self.focus_radius.unwrap_or(radius);
         radius * 1.14 / (self.zoom * aspect.min(1.0))
+    }
+
+    fn focus(&mut self, scene_center: Vec3, target: &Bounds) {
+        if target.is_empty() {
+            return;
+        }
+        self.pivot_offset = target.center() - scene_center;
+        self.focus_radius = Some(target.size().length().max(0.00001) * 0.5);
+        self.zoom = 1.0;
     }
 
     fn pan(&mut self, delta: Vec2, radius: f32, size: [u32; 2]) {
@@ -225,7 +294,12 @@ impl Camera {
         };
         let position = pivot + direction * distance;
         let center_depth = distance + center_offset;
-        let near = (center_depth - radius * 1.25).max(radius * 0.0005);
+        let near_floor = if perspective {
+            self.focus_radius.unwrap_or(radius).min(radius)
+        } else {
+            radius
+        } * 0.0005;
+        let near = (center_depth - radius * 1.25).max(near_floor);
         let far = (center_depth + radius * 2.0).max(near + radius * 2.0);
         let (kind, projection) = if perspective {
             (
@@ -305,6 +379,7 @@ struct Drag {
     pan: bool,
     hit: Option<Hit>,
     moved: bool,
+    initial_preferences: Preferences,
 }
 
 type ImportResult = Result<(PathBuf, CompiledScene, Option<f64>), String>;
@@ -386,7 +461,7 @@ impl Drop for ModelLoader {
 }
 
 struct Viewer {
-    path: PathBuf,
+    path: Option<PathBuf>,
     config: Config,
     preferences: Preferences,
     camera: Camera,
@@ -401,14 +476,15 @@ struct Viewer {
     objects: Objects,
     pointer: Vec2,
     pick: Option<([u32; 2], usize)>,
+    resize_start: Option<[f32; 2]>,
 }
 
 impl Viewer {
     fn load(&mut self, hwnd: HWND, path: PathBuf) {
-        let name = title(&path);
+        let name = title(Some(&path));
         let (caption, message) = match self.loader.request(path) {
             Ok(()) => (format!("{name} — Loading"), "Loading model…".into()),
-            Err(error) => (title(&self.path), common::brief_error(&error)),
+            Err(error) => (title(self.path.as_deref()), common::brief_error(&error)),
         };
         self.loading = Some(message);
         unsafe {
@@ -483,7 +559,11 @@ impl Viewer {
             self.pointer / scale,
             &self.preferences,
             &self.objects,
-            self.loading.as_deref(),
+            self.loading.as_deref().or_else(|| {
+                self.scene
+                    .is_none()
+                    .then_some("Drop a file here, double-click, or press Ctrl+O")
+            }),
             &readout,
         );
         let vertices = canvas.vertices;
@@ -497,9 +577,9 @@ impl Viewer {
             grid_blend,
         );
         let pick = self.pick.take();
-        if let Some(scene) = &self.scene {
+        if let (Some(scene), Some(path)) = (&self.scene, &self.path) {
             let cfg = self.preferences.apply(&self.config);
-            let (options, mut lighting) = crate::look_parameters(&cfg, &self.path, size)?;
+            let (options, mut lighting) = crate::look_parameters(&cfg, path, size)?;
             if cfg.lighting_preset == common::config::LightingPreset::Directional {
                 let initial =
                     Camera::default().frame(center, radius, size, self.preferences.perspective);
@@ -569,6 +649,7 @@ impl Viewer {
                 .then(|| self.panels.hit(position / self.gpu.hud.scale()))
                 .flatten(),
             moved: false,
+            initial_preferences: self.preferences.clone(),
         });
     }
 
@@ -621,10 +702,14 @@ impl Viewer {
                     track,
                     !drag.moved,
                 );
-                let _ = self.preferences.save();
+                control.save_change(&drag.initial_preferences, &mut self.preferences);
             }
-            Some(Hit::Resize) if drag.moved => {
-                let _ = self.preferences.save();
+            Some(Hit::Resize)
+                if drag.initial_preferences.objects_width != self.preferences.objects_width =>
+            {
+                let _ = Preferences::update(|saved| {
+                    saved.objects_width = self.preferences.objects_width
+                });
             }
             _ if drag.moved || drag.pan => {}
             Some(Hit::Settings) => {
@@ -636,6 +721,12 @@ impl Viewer {
                     .toggle(false, width / scale, self.preferences.objects_width)
             }
             Some(Hit::Fold(i)) => self.objects.nodes[i].folded = !self.objects.nodes[i].folded,
+            Some(Hit::Eye(i)) if !shift && keys & CONTROL != 0 => {
+                if let Some(scene) = &self.scene {
+                    self.camera
+                        .focus(scene.bounds.center(), &self.objects.bounds(scene, i));
+                }
+            }
             Some(Hit::Eye(i)) => self.objects.toggle_eye(i, shift),
             Some(Hit::Row(i)) => self.objects.select(Some(i), shift),
             Some(Hit::Card) => self.objects.select(None, false),
@@ -699,7 +790,76 @@ unsafe fn dpi(hwnd: HWND) -> f32 {
     GetDpiForWindow(hwnd).max(1) as f32 / 96.0
 }
 
+unsafe fn normal_window_size(hwnd: HWND) -> Option<[f32; 2]> {
+    let mut rect: RECT = std::mem::zeroed();
+    if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+        return None;
+    }
+    let scale = dpi(hwnd);
+    Some([
+        (rect.right - rect.left) as f32 / scale,
+        (rect.bottom - rect.top) as f32 / scale,
+    ])
+}
+
+unsafe fn restore_window_size(hwnd: HWND) {
+    let Some(size) = load_layout_setting::<[f32; 2]>(WINDOW_SIZE_FILE)
+        .filter(|size| size.iter().all(|value| value.is_finite() && *value > 0.0))
+    else {
+        return;
+    };
+    let mut monitor: MONITORINFO = std::mem::zeroed();
+    monitor.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let mut rect: RECT = std::mem::zeroed();
+    if GetMonitorInfoW(
+        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+        &mut monitor,
+    ) == 0
+        || GetWindowRect(hwnd, &mut rect) == 0
+    {
+        return;
+    }
+    let area = monitor.rcWork;
+    let available = [area.right - area.left, area.bottom - area.top];
+    let scale = dpi(hwnd);
+    let [width, height] = std::array::from_fn(|axis| {
+        let minimum = (MIN_WINDOW_SIZE[axis] * scale).round() as i32;
+        ((size[axis] * scale).round() as i32).clamp(minimum.min(available[axis]), available[axis])
+    });
+    SetWindowPos(
+        hwnd,
+        null_mut(),
+        rect.left.clamp(area.left, area.right - width),
+        rect.top.clamp(area.top, area.bottom - height),
+        width,
+        height,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+}
+
 unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == OPEN_MODEL {
+        if IsWindowEnabled(hwnd) != 0 {
+            match crate::ui::pick(hwnd, false, "Open 3D model") {
+                Ok(Some(path)) => {
+                    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Viewer;
+                    if let Some(viewer) = ptr.as_mut() {
+                        viewer.load(hwnd, path);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    MessageBoxW(
+                        hwnd,
+                        common::wide(common::brief_error(&error)).as_ptr(),
+                        common::wide("Open 3D model").as_ptr(),
+                        MB_ICONERROR,
+                    );
+                }
+            }
+        }
+        return 0;
+    }
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Viewer;
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -738,7 +898,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     let mesh = path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"));
-                    viewer.path = path;
+                    viewer.path = Some(path);
                     viewer.objects = Objects::from_scene(&scene, mesh);
                     viewer.scene = Some(scene);
                     viewer.declared_unit = declared_unit;
@@ -748,11 +908,11 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     viewer.pick = None;
                     viewer.panels.reset_objects_scroll();
                     let _ = viewer.update_font(dpi(hwnd));
-                    SetWindowTextW(hwnd, common::wide(title(&viewer.path)).as_ptr());
+                    SetWindowTextW(hwnd, common::wide(title(viewer.path.as_deref())).as_ptr());
                 }
                 Ok(Err(error)) => {
                     let caption = if viewer.scene.is_some() {
-                        title(&viewer.path)
+                        title(viewer.path.as_deref())
                     } else {
                         format!("StepThumbs Viewer — {error}")
                     };
@@ -766,6 +926,21 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_SIZE => {
             InvalidateRect(hwnd, null(), 0);
+            0
+        }
+        WM_SIZING => {
+            if viewer.resize_start.is_none() {
+                viewer.resize_start = normal_window_size(hwnd);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_EXITSIZEMOVE => {
+            if let Some(start) = viewer.resize_start.take()
+                && let Some(size) = normal_window_size(hwnd)
+                && size != start
+            {
+                save_layout_setting(WINDOW_SIZE_FILE, size);
+            }
             0
         }
         WM_DPICHANGED => {
@@ -786,8 +961,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_GETMINMAXINFO => {
             let size = &mut *(lp as *mut MINMAXINFO);
             let scale = dpi(hwnd);
-            size.ptMinTrackSize.x = (340.0 * scale) as i32;
-            size.ptMinTrackSize.y = (495.0 * scale) as i32;
+            size.ptMinTrackSize.x = (MIN_WINDOW_SIZE[0] * scale).round() as i32;
+            size.ptMinTrackSize.y = (MIN_WINDOW_SIZE[1] * scale).round() as i32;
             0
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
@@ -806,13 +981,15 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         WM_LBUTTONDBLCLK => {
-            if matches!(
-                viewer.panels.hit(point(lp) / viewer.gpu.hud.scale()),
-                Some(Hit::Resize)
-            ) {
-                viewer.preferences.objects_width = 304.0;
-                let _ = viewer.preferences.save();
+            let hit = viewer.panels.hit(point(lp) / viewer.gpu.hud.scale());
+            if matches!(hit, Some(Hit::Resize)) {
+                if viewer.preferences.objects_width != 304.0 {
+                    viewer.preferences.objects_width = 304.0;
+                    let _ = Preferences::update(|saved| saved.objects_width = 304.0);
+                }
                 InvalidateRect(hwnd, null(), 0);
+            } else if viewer.scene.is_none() && hit.is_none() {
+                PostMessageW(hwnd, OPEN_MODEL, 0, 0);
             } else {
                 viewer.press(point(lp), false);
                 SetCapture(hwnd);
@@ -850,18 +1027,26 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_KEYDOWN => {
             match wp as u8 {
+                b'O' if GetKeyState(VK_CONTROL as i32) < 0 => {
+                    if lp & (1 << 30) == 0 {
+                        PostMessageW(hwnd, OPEN_MODEL, 0, 0);
+                    }
+                }
                 b'F' => viewer.camera = Camera::default(),
-                b'G' => {
-                    viewer.preferences.grid = if viewer.preferences.grid == Grid::Off {
-                        Grid::Xy
+                b'G' if lp & (1 << 30) == 0 => {
+                    let grid = if viewer.preferences.grid == Grid::Off {
+                        viewer.preferences.last_grid
                     } else {
                         Grid::Off
                     };
-                    let _ = viewer.preferences.save();
+                    viewer.preferences.set_grid(grid);
+                    viewer.preferences.save_grid();
                 }
                 b'P' => {
                     viewer.preferences.perspective = !viewer.preferences.perspective;
-                    let _ = viewer.preferences.save();
+                    let _ = Preferences::update(|saved| {
+                        saved.perspective = viewer.preferences.perspective
+                    });
                 }
                 b'H' => viewer.objects.hide_selection(),
                 b'S' => viewer.objects.show_all_or_solo(),
@@ -879,17 +1064,79 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     }
 }
 
-fn title(path: &Path) -> String {
-    format!(
-        "{} — StepThumbs Viewer",
-        path.file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_frames_a_small_part_without_changing_view_direction() {
+        let mut camera = Camera {
+            angle: Vec2::new(0.7, 0.3),
+            zoom: 0.5,
+            ..Camera::default()
+        };
+        let angle = camera.angle;
+        let target = Bounds::from_positions(&[[2.0, -3.0, 4.0], [2.01, -2.99, 4.01]]);
+        let model_center = Vec3::new(12.0, 13.0, 14.0);
+        camera.focus(model_center, &target);
+        assert_eq!(camera.angle, angle);
+        assert_eq!(camera.zoom, 1.0);
+        for perspective in [false, true] {
+            let frame = camera.frame(model_center, 1000.0, [900, 600], perspective);
+            assert!(Vec3::from_array(frame.target).abs_diff_eq(target.center(), 0.00001));
+            let clip = frame.view_projection * target.center().extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            assert!(ndc.x.abs() < 0.01 && ndc.y.abs() < 0.01);
+            assert!((0.0..=1.0).contains(&ndc.z));
+        }
+    }
+
+    #[test]
+    fn viewer_preferences_update_only_the_edited_field() -> Result<()> {
+        let directory =
+            std::env::temp_dir().join(format!("StepThumbs-preferences-{}", std::process::id()));
+        std::fs::create_dir(&directory)?;
+        let file = directory.join("viewer.json");
+        let result = (|| -> Result<()> {
+            std::fs::write(&file, br#"{"grid":"yz"}"#)?;
+            let first_window = Preferences::load_from(&file);
+            let second_window = Preferences::load_from(&file);
+            anyhow::ensure!(first_window.last_grid == Grid::Yz);
+            Preferences::update_at(&file, |saved| saved.set_grid(Grid::Off))?;
+            Preferences::update_at(&file, |saved| {
+                saved.perspective = !second_window.perspective
+            })?;
+            let saved = Preferences::load_from(&file);
+            anyhow::ensure!(
+                saved.perspective && saved.grid == Grid::Off && saved.last_grid == Grid::Yz
+            );
+            Ok(())
+        })();
+        for path in [&file, &file.with_extension("lock")] {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+        }
+        std::fs::remove_dir(directory)?;
+        result
+    }
+}
+
+fn title(path: Option<&Path>) -> String {
+    path.map_or_else(
+        || "StepThumbs Viewer".into(),
+        |path| {
+            format!(
+                "{} — StepThumbs Viewer",
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            )
+        },
     )
 }
 
-pub fn run(path: PathBuf) -> Result<()> {
-    let path = std::fs::canonicalize(path)?;
+pub fn run(path: Option<PathBuf>) -> Result<()> {
     let config = Config::load()?;
     let preferences = Preferences::load();
     unsafe {
@@ -909,7 +1156,7 @@ pub fn run(path: PathBuf) -> Result<()> {
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            common::wide(format!("{} — Loading", title(&path))).as_ptr(),
+            common::wide(title(path.as_deref())).as_ptr(),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -921,7 +1168,9 @@ pub fn run(path: PathBuf) -> Result<()> {
             null(),
         );
         anyhow::ensure!(!hwnd.is_null(), "could not create viewer window");
-        let gpu = match Gpu::new(hwnd, client_size(hwnd)) {
+        restore_window_size(hwnd);
+        let size = client_size(hwnd);
+        let gpu = match Gpu::new(hwnd, size) {
             Ok(gpu) => gpu,
             Err(error) => {
                 MessageBoxW(
@@ -935,8 +1184,9 @@ pub fn run(path: PathBuf) -> Result<()> {
             }
         };
         let loader = ModelLoader::new(hwnd, &config);
+        let panels = Panels::new(size[0] as f32 / dpi(hwnd), preferences.objects_width);
         let mut viewer = Box::new(Viewer {
-            path: path.clone(),
+            path: None,
             config,
             preferences,
             gpu,
@@ -947,14 +1197,17 @@ pub fn run(path: PathBuf) -> Result<()> {
             drag: None,
             pointer: Vec2::splat(-1.0),
             pick: None,
+            resize_start: None,
             loading: None,
-            panels: Panels::default(),
+            panels,
             grid_motion: GridMotion::default(),
             objects: Objects::default(),
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *viewer as *mut Viewer) as isize);
         DragAcceptFiles(hwnd, 1);
-        viewer.load(hwnd, path);
+        if let Some(path) = path {
+            viewer.load(hwnd, path);
+        }
         ShowWindow(hwnd, SW_SHOWNORMAL);
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {

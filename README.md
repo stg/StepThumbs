@@ -32,8 +32,8 @@ an upgrade.
 
 ## Viewer
 
-Open STEP, STP, STL and GLB models from Explorer and rotate, pan and zoom in real
-time.
+Rotate, pan and zoom through STEP, STP, STL and GLB models in real time. Open a
+model from Explorer or launch **StepThumbs Viewer** from the Start menu.
 
 [![StepThumbs Viewer showing a STEP assembly, rendering controls, object list and engineering scale bar](assets/viewer.png)](assets/viewer.png)
 
@@ -56,8 +56,10 @@ time.
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+click | Add or remove that assembly branch from the selection. |
 | Click an eye | Toggle visibility for the row. If multiple rows are selected, clicking an eye on any selected row applies the same visibility to all of them. |
 | <kbd>Shift</kbd>+click an eye | Isolate that part or branch. Repeat on the same eye to restore the previous visibility. |
+| <kbd>Ctrl</kbd>+click an eye | Frame that part or branch at the current rotation. |
 | <kbd>F</kbd> | Reset the camera. |
-| <kbd>G</kbd> | Toggle the grid. |
+| <kbd>G</kbd> | Toggle the grid on its last-used plane. |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open a model. You can also double-click the empty viewport. |
 | <kbd>P</kbd> | Switch between orthographic and perspective views. |
 | <kbd>H</kbd> | Hide the selection. |
 | <kbd>S</kbd> | Show all parts. If all parts are already visible, isolate the selection. |
@@ -69,9 +71,10 @@ Drag a STEP, STP, STL or GLB file from Explorer onto the viewer to load it.
 
 1. Download the [installer from Releases](https://github.com/stg/StepThumbs/releases/latest)
    or [build it from source](#build), then run the installer.
-2. Open **StepThumbs** from the Windows Start menu. Its **3D** icon appears in the
-   tray; check the hidden-icons arrow if you don't see it.
-3. Right-click the icon and choose **Configure** to open **File types**.
+2. Open **StepThumbs** from the Windows Start menu to see Activity. Its **3D**
+   icon appears in the tray.
+3. Switch to **File types**. You can also get there by right-clicking the tray
+   icon and choosing **Configure**.
 4. Under **Thumbnail providers**, tick the formats you want Explorer to show as
    thumbnails. Click **Install selected preview hooks** and confirm the provider
    changes. Use **Large icons** or **Extra large icons** in Explorer to see them.
@@ -111,6 +114,7 @@ or `.\scripts\build-local.ps1 Test` to clean up temporary Cargo output automatic
 
 | Version | Key improvements |
 | --- | --- |
+| [1.0.1](https://github.com/stg/StepThumbs/releases/tag/v1.0.1) | Faster thumbnail previews, cleaner Configuration, and Viewer updates including Start menu launch, remembered layout, and Ctrl+click part framing. |
 | [1.0.0](https://github.com/stg/StepThumbs/releases/tag/v1.0.0) | Interactive 3D viewer with assembly browsing, per-part visibility and engineering units. Viewer associations are configured independently of thumbnail providers. |
 | [0.5.5](https://github.com/stg/StepThumbs/releases/tag/v0.5.5) | Directional, Softbox, and five-spotlight Studio lighting. Separate Gloss, Semi, Satin, and Matte finishes. New settings default to Softbox and Satin. |
 | [0.5.4](https://github.com/stg/StepThumbs/releases/tag/v0.5.4) | Antialiased edges with a 2 px default, smooth shading on curved STEP surfaces, and less ambient occlusion banding. |

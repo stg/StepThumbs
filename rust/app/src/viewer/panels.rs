@@ -1,7 +1,9 @@
 use super::{
     Grid, Preferences,
     hud::{BLUE, Canvas, MUTED, Rect, TEXT},
+    load_layout_setting,
     objects::{Eye, Objects, Selection},
+    save_layout_setting,
     scale::{Readout, UnitSystem},
 };
 use crate::common::config::{LightingPreset, MIN_AO_RADIUS, SurfaceFinish};
@@ -19,6 +21,8 @@ const LABEL_FADE_SECONDS: f32 = 0.15;
 const SETTINGS_HEIGHT: f32 = 384.0;
 const OBJECTS_CHROME: f32 = 74.0;
 const FOOTER_DIVIDER: [f32; 4] = [0.22, 0.28, 0.36, 0.38];
+const SETTINGS_OPEN_FILE: &str = "viewer-settings-open.json";
+const OBJECTS_OPEN_FILE: &str = "viewer-objects-open.json";
 
 #[derive(Clone, Copy)]
 pub(super) enum Hit {
@@ -182,6 +186,26 @@ impl Control {
             }
         }
     }
+
+    pub fn save_change(self, initial: &Preferences, current: &mut Preferences) {
+        if self.value(initial) == self.value(current) {
+            return;
+        }
+        if let Self::Grid = self {
+            current.set_grid(current.grid);
+            current.save_grid();
+            return;
+        }
+        let _ = Preferences::update(|saved| match self {
+            Self::Grid => {}
+            Self::Units => saved.units = current.units,
+            Self::Projection => saved.perspective = current.perspective,
+            Self::Edges => saved.edge_width = current.edge_width,
+            Self::Occlusion => saved.ao_radius = current.ao_radius,
+            Self::Lighting => saved.lighting = current.lighting,
+            Self::Surface => saved.surface = current.surface,
+        });
+    }
 }
 
 struct Motion {
@@ -191,11 +215,11 @@ struct Motion {
 }
 
 impl Motion {
-    fn new() -> Self {
+    fn new(open: bool) -> Self {
         Self {
-            open: false,
+            open,
             started: Instant::now(),
-            from: 0.0,
+            from: open as u8 as f32,
         }
     }
 
@@ -308,11 +332,14 @@ pub(super) struct Panels {
     sliders_moving: bool,
 }
 
-impl Default for Panels {
-    fn default() -> Self {
+impl Panels {
+    pub fn new(width: f32, objects_width: f32) -> Self {
+        let objects_open = load_layout_setting(OBJECTS_OPEN_FILE).unwrap_or(false);
+        let settings_open = load_layout_setting(SETTINGS_OPEN_FILE).unwrap_or(false)
+            && !(objects_open && width < objects_width + 300.0);
         Self {
-            settings: Motion::new(),
-            objects: Motion::new(),
+            settings: Motion::new(settings_open),
+            objects: Motion::new(objects_open),
             hits: Vec::new(),
             scroll: 0,
             page: 0,
@@ -324,9 +351,7 @@ impl Default for Panels {
             sliders_moving: false,
         }
     }
-}
 
-impl Panels {
     pub fn hit(&self, cursor: Vec2) -> Option<Hit> {
         self.hits
             .iter()
@@ -336,17 +361,15 @@ impl Panels {
     }
 
     pub fn toggle(&mut self, from_settings: bool, width: f32, objects_width: f32) {
-        let overlap = width < objects_width + 300.0;
-        if from_settings {
-            self.settings.set(!self.settings.open);
-            if self.settings.open && overlap {
-                self.objects.set(false);
-            }
+        let (panel, other, file) = if from_settings {
+            (&mut self.settings, &mut self.objects, SETTINGS_OPEN_FILE)
         } else {
-            self.objects.set(!self.objects.open);
-            if self.objects.open && overlap {
-                self.settings.set(false);
-            }
+            (&mut self.objects, &mut self.settings, OBJECTS_OPEN_FILE)
+        };
+        panel.set(!panel.open);
+        save_layout_setting(file, panel.open);
+        if panel.open && other.open && width < objects_width + 300.0 {
+            other.set(false);
         }
     }
 
@@ -399,7 +422,10 @@ impl Panels {
         self.hits.push((settings_icon, Hit::Settings));
         self.hits.push((objects_icon, Hit::Objects));
         if let Some(message) = loading {
-            let width = canvas.text_width(message).min(size.x - 110.0).max(0.0);
+            let width = canvas
+                .text_width(message)
+                .min(size.x - 2.0 * INSET - 32.0)
+                .max(0.0);
             let label = canvas.ellipsis(message, width.max(5.0));
             let card = Rect::new(
                 (size.x - width) * 0.5 - 16.0,
@@ -628,7 +654,7 @@ impl Panels {
         canvas.text(
             card.x + 17.0,
             card.y + card.h - 24.0,
-            "Shift+Eye Solo",
+            "Shift+Eye Solo  Ctrl+Eye Find",
             MUTED,
         );
     }

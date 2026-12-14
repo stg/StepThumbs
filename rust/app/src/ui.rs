@@ -2,6 +2,7 @@
 use crate::{Broker, Config, common};
 mod forms;
 mod layout;
+pub(crate) use forms::pick;
 use forms::*;
 use std::{
     ptr::{null, null_mut},
@@ -18,7 +19,7 @@ use windows_sys::Win32::{
         SystemServices::{SS_OWNERDRAW, SS_PATHELLIPSIS},
     },
     UI::{
-        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled},
+        Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled, SetFocus},
         Shell::*,
         WindowsAndMessaging::*,
     },
@@ -35,13 +36,31 @@ static SHOW_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 static INITIAL_PAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static SNAPSHOT_DPI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(96);
 static COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(debug_assertions)]
+static CONFIGURATION_PREVIEW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 const TRAY: u32 = WM_APP + 1;
 const UPDATE: u32 = WM_APP + 2;
 const SHOW: u32 = WM_APP + 3;
 const QUIT: u32 = WM_APP + 4;
 const PREVIEW_READY: u32 = WM_APP + 5;
 const EXIT: u32 = WM_APP + 6;
+const START_PREVIEW: u32 = WM_APP + 7;
 const ACTIVITY_TIMER: usize = 2;
+const SNAPSHOT_EX_STYLE: u32 = WS_EX_NOACTIVATE;
+fn configuration_preview() -> bool {
+    #[cfg(debug_assertions)]
+    return CONFIGURATION_PREVIEW.load(Ordering::Relaxed);
+    #[cfg(not(debug_assertions))]
+    false
+}
+
+#[cfg(debug_assertions)]
+pub fn run_configuration_preview(broker: Arc<Broker>) -> anyhow::Result<()> {
+    CONFIGURATION_PREVIEW.store(true, Ordering::Relaxed);
+    run(broker, true, 1)
+}
+
 pub fn preview_ready() {
     let hwnd = WINDOW.load(Ordering::Acquire) as HWND;
     if !hwnd.is_null() {
@@ -139,10 +158,9 @@ unsafe fn control(
         WS_CHILD
             | WS_VISIBLE
             | style
-            | if matches!(
-                kind,
-                "BUTTON" | "EDIT" | "COMBOBOX" | "LISTBOX" | "SysTabControl32"
-            ) {
+            | if matches!(kind, "EDIT" | "COMBOBOX" | "LISTBOX" | "SysTabControl32")
+                || kind == "BUTTON" && style & BS_TYPEMASK as u32 != BS_GROUPBOX as u32
+            {
                 WS_TABSTOP
             } else {
                 0
@@ -178,7 +196,7 @@ unsafe fn checked(h: HWND, v: bool) {
     SendMessageW(h, BM_SETCHECK, if v { 1usize } else { 0usize }, 0);
 }
 struct Controls {
-    pages: [Vec<HWND>; 4],
+    pages: [HWND; 4],
     labels: HWND,
     recent: HWND,
     roots: HWND,
@@ -189,8 +207,18 @@ struct Controls {
     workers: HWND,
     max_file: HWND,
     startup: HWND,
+    save_settings: HWND,
+    settings_status: HWND,
     hooks: [HWND; 4],
     viewer_hooks: [HWND; 4],
+    hook_status: [HWND; 4],
+    viewer_status: [HWND; 4],
+    default_apps: [HWND; 4],
+    apply_hooks: HWND,
+    apply_viewer_hooks: HWND,
+    installed_hooks: [bool; 4],
+    registered_viewer: [bool; 4],
+    file_types_status: HWND,
     saved_settings: SettingsInputs,
     saved_hooks: [bool; 4],
     saved_viewer_hooks: [bool; 4],
@@ -198,11 +226,14 @@ struct Controls {
     render_checks: [HWND; 4],
     render_labels: [HWND; 14],
     saved_rendering: RenderingInputs,
+    save_rendering: HWND,
+    rendering_status: HWND,
     preview_box: HWND,
     preview_status: HWND,
     preview: crate::preview::Preview,
     preview_path: Option<std::path::PathBuf>,
     preview_revision: u64,
+    preview_pending: bool,
     preview_pixels: Option<Vec<u8>>,
     active_page: Option<usize>,
 }
@@ -222,38 +253,39 @@ unsafe fn page(index: usize) {
     if STATE.is_null() {
         return;
     }
-    let previous = (*STATE).active_page;
-    let hwnd = GetParent((*STATE).tabs);
-    let changing = previous != Some(index);
-    let leave = !changing || confirm_discard(hwnd, "leave this tab");
+    if (*STATE).active_page == Some(index) || !confirm_discard(GetParent((*STATE).tabs), "leave this tab") {
+        return;
+    }
     SendMessageW(
         (*STATE).tabs,
         windows_sys::Win32::UI::Controls::TCM_SETCURSEL,
-        if leave { index } else { previous.unwrap() },
+        index,
         0,
     );
-    if !changing || !leave {
-        return;
-    }
-    for (i, controls) in (*STATE).pages.iter().enumerate() {
-        if i != index {
-            for &control in controls {
-                ShowWindow(control, SW_HIDE);
-            }
-        }
-    }
+    display_page(index);
+}
+unsafe fn display_page(index: usize) {
+    let previous = (*STATE).active_page;
+    let hwnd = GetParent((*STATE).tabs);
     if let Some(previous) = previous {
+        let outgoing = (*STATE).pages[previous];
+        if IsChild(outgoing, GetFocus()) != 0 {
+            SetFocus((*STATE).tabs);
+        }
+        ShowWindow(outgoing, SW_HIDE);
         discard_changes(previous);
     }
     (*STATE).active_page = Some(index);
-    for &control in &(*STATE).pages[index] {
-        ShowWindow(control, SW_SHOW);
-    }
+    ShowWindow((*STATE).pages[index], SW_SHOWNA);
     if index == 3 {
         schedule_preview(hwnd);
     } else {
-        release_preview(hwnd);
+        release_preview();
     }
+    if index == 2 {
+        refresh_file_types();
+    }
+    refresh_actions();
 }
 unsafe fn confirm_discard(hwnd: HWND, action: &str) -> bool {
     if IsWindowEnabled(hwnd) == 0 {
@@ -274,7 +306,7 @@ unsafe fn confirm_discard(hwnd: HWND, action: &str) -> bool {
             "File types",
             "You have not registered the selected viewer associations.",
         ),
-        Some(3) if rendering_changed() => ("Rendering", "You have unsaved rendering changes."),
+        Some(3) if rendering_changed() => ("Thumbnail rendering", "You have unsaved rendering changes."),
         _ => return true,
     };
     MessageBoxW(
@@ -314,27 +346,96 @@ unsafe fn close(hwnd: HWND) -> bool {
     if !SNAPSHOT.load(Ordering::Relaxed) {
         layout::save(hwnd);
     }
-    release_preview(hwnd);
+    release_preview();
     ShowWindow(hwnd, SW_HIDE);
     if !STATE.is_null()
         && let Some(page) = (*STATE).active_page
     {
         discard_changes(page);
+        refresh_actions();
     }
     crate::runtime::visible(false);
     true
 }
-unsafe fn schedule_preview(hwnd: HWND) {
-    if !STATE.is_null() && IsWindowVisible((*STATE).preview_box) != 0 {
-        SetTimer(hwnd, 1, 200, None);
+unsafe fn refresh_actions() {
+    let s = &*STATE;
+    match s.active_page {
+        Some(1) => {
+            let dirty = SettingsInputs::read(s).differs_from(&s.saved_settings);
+            EnableWindow(s.save_settings, dirty as i32);
+            settext(s.settings_status, if dirty { "Unsaved changes" } else { "" });
+        }
+        Some(2) => {
+            let thumbnail_changes = s.hooks.map(|h| check(h)) != s.installed_hooks;
+            let viewer_changes = s.viewer_hooks.map(|h| check(h)) != s.registered_viewer;
+            EnableWindow(s.apply_hooks, thumbnail_changes as i32);
+            EnableWindow(s.apply_viewer_hooks, viewer_changes as i32);
+            settext(s.file_types_status, "");
+        }
+        Some(3) => {
+            let dirty = rendering_changed();
+            EnableWindow(s.save_rendering, dirty as i32);
+            settext(s.rendering_status, if dirty { "Unsaved changes" } else { "" });
+        }
+        _ => {}
     }
 }
-unsafe fn release_preview(hwnd: HWND) {
-    KillTimer(hwnd, 1);
+unsafe fn refresh_file_types() {
+    for (i, ext) in common::hooks::EXTENSIONS.iter().enumerate() {
+        let hook = common::hooks::status(ext);
+        let registered = common::viewer_hooks::registered(ext);
+        let app = common::viewer_hooks::default_application(ext);
+        (*STATE).installed_hooks[i] = hook.ours;
+        (*STATE).registered_viewer[i] = registered;
+        settext((*STATE).hook_status[i], &common::hooks::current_provider(ext, &hook));
+        settext((*STATE).viewer_status[i], if registered { "Yes" } else { "No" });
+        settext((*STATE).default_apps[i], app.as_deref().unwrap_or("None"));
+    }
+}
+unsafe fn show_form_error(hwnd: HWND, status: HWND, title: &str, error: anyhow::Error) {
+    use windows_sys::Win32::UI::Controls::{EDITBALLOONTIP, EM_SETSEL, EM_SHOWBALLOONTIP, TTI_ERROR};
+    let message = common::wide(error.to_string());
+    let caption = common::wide(title);
+    if let Some(invalid) = error.downcast_ref::<InvalidField>() {
+        settext(status, &error.to_string());
+        let field = invalid.field as HWND;
+        SetFocus(field);
+        if invalid.edit {
+            SendMessageW(field, EM_SETSEL, 0, -1);
+            let tip = EDITBALLOONTIP {
+                cbStruct: std::mem::size_of::<EDITBALLOONTIP>() as u32,
+                pszTitle: caption.as_ptr(),
+                pszText: message.as_ptr(),
+                ttiIcon: TTI_ERROR,
+            };
+            SendMessageW(field, EM_SHOWBALLOONTIP, 0, &tip as *const _ as isize);
+        }
+    } else {
+        MessageBoxW(hwnd, message.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+unsafe fn schedule_preview(hwnd: HWND) {
+    if !STATE.is_null()
+        && !(*STATE).preview_pending
+        && IsWindowVisible((*STATE).preview_box) != 0
+    {
+        (*STATE).preview_pending = PostMessageW(hwnd, START_PREVIEW, 0, 0) != 0;
+    }
+}
+unsafe fn release_preview() {
     if !STATE.is_null() {
+        (*STATE).preview_pending = false;
         (*STATE).preview.release();
         (*STATE).preview_revision = 0;
         (*STATE).preview_pixels = None;
+    }
+}
+unsafe fn start_queued_preview() {
+    if !STATE.is_null() && (*STATE).preview_pending {
+        (*STATE).preview_pending = false;
+        if IsWindowVisible((*STATE).preview_box) != 0 {
+            begin_preview();
+        }
     }
 }
 unsafe fn begin_preview() {
@@ -346,7 +447,9 @@ unsafe fn begin_preview() {
                 .preview_path
                 .clone()
                 .unwrap_or_else(crate::preview::default_path);
-            settext(s.preview_status, "Updating preview…");
+            if get(s.preview_status) != "Updating preview…" {
+                settext(s.preview_status, "Updating preview…");
+            }
             s.preview_revision = s.preview.request(path, cfg);
         }
         Err(_) => {
@@ -596,7 +699,7 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             layout::init(
                 dpi,
                 if COMPACT.load(Ordering::Relaxed) {
-                    256
+                    layout::COMPACT_HEIGHT
                 } else {
                     layout::HEIGHT
                 },
@@ -605,7 +708,7 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             APP_ICON = icon(include_bytes!("../assets/app.ico"), 32);
             SendMessageW(hwnd, WM_SETICON, 1, APP_ICON as isize);
             SendMessageW(hwnd, WM_SETICON, 0, APP_ICON as isize);
-            if !SNAPSHOT.load(Ordering::Relaxed) && !crate::runtime::enabled() {
+            if !configuration_preview() && !SNAPSHOT.load(Ordering::Relaxed) && !crate::runtime::enabled() {
                 notify(hwnd, NIM_ADD, TRAY_ICON);
             } else if SNAPSHOT.load(Ordering::Relaxed) {
                 initialize_controls(hwnd);
@@ -630,28 +733,33 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                 200..=213 | 230..=233 if notification == EN_CHANGE || notification == CBN_SELCHANGE || notification == BN_CLICKED => {
                     enable_rendering();
                     schedule_preview(hwnd);
+                    refresh_actions();
                 }
+                61..=63 if notification == EN_CHANGE => refresh_actions(),
+                64 | 120..=127 if notification == BN_CLICKED => refresh_actions(),
                 50..=51 => {
                     let s=&*STATE;
                     let list=if id==50 {s.roots}else{s.exclude};
                     EnableWindow(s.remove_paths[id-50], (SendMessageW(list,LB_GETCURSEL,0,0)>=0) as i32);
                 }
                 52 | 54 => {
-                    match pick(hwnd,true) {
-                        Ok(Some(path)) => list_add(if id==52 {(*STATE).roots}else{(*STATE).exclude},&path),
+                    match pick(hwnd, true, "Choose folder") {
+                        Ok(Some(path)) => list_add(if id==52 {(*STATE).roots}else{(*STATE).exclude}, &path.to_string_lossy()),
                         Ok(None) => {},
                         Err(e) => { MessageBoxW(hwnd, common::wide(common::brief_error(&e)).as_ptr(),common::wide("Choose folder").as_ptr(),MB_OK|MB_ICONERROR); }
                     }
+                    refresh_actions();
                 }
                 53 | 55 => {
                     let list=if id==53 {(*STATE).roots}else{(*STATE).exclude};
                     let index=SendMessageW(list,LB_GETCURSEL,0,0);
                     if index>=0 { SendMessageW(list,LB_DELETESTRING,index as usize,0); }
                     EnableWindow((*STATE).remove_paths[(id-53)/2],0);
+                    refresh_actions();
                 }
                 81 => {
-                    match pick(hwnd,false) {
-                        Ok(Some(path)) => { (*STATE).preview_path=Some(path.into()); schedule_preview(hwnd); }
+                    match pick(hwnd, false, "Load preview file") {
+                        Ok(Some(path)) => { (*STATE).preview_path=Some(path); schedule_preview(hwnd); }
                         Ok(None) => {},
                         Err(e) => { MessageBoxW(hwnd,common::wide(common::brief_error(&e)).as_ptr(),common::wide("Load preview file").as_ptr(),MB_OK|MB_ICONERROR); }
                     }
@@ -668,31 +776,20 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                     page(id - 10);
                     status();
                 }
-                40 => {
-                    let s = &*STATE;
-                    let result = (|| -> anyhow::Result<()> {
-                        let mut cfg = Config::load()?;
-                        cfg.roots = list_values(s.roots);
-                        cfg.exclude = list_values(s.exclude);
-                        cfg.max_cache_mb = get(s.limit).parse()?;
-                        cfg.background_workers = get(s.workers).parse()?;
-                        cfg.max_file_mb = get(s.max_file).parse()?;
-                        cfg.start_with_windows = check(s.startup);
-                        cfg.save()?;
-                        (*STATE).saved_settings = SettingsInputs::read(s);
-                        common::hooks::startup(cfg.start_with_windows, &std::env::current_exe()?.with_file_name("StepThumbs.exe"))?;
-                        Ok(())
-                    })();
-                    if let Err(e) = result {
-                        MessageBoxW(
-                            hwnd,
-                            common::wide(format!("{e:#}")).as_ptr(),
-                            common::wide("Settings").as_ptr(),
-                            MB_OK | MB_ICONERROR,
-                        );
-                    } else {
-                        restart(1);
+                40 => match save_settings(&*STATE) {
+                    Ok(reload) => {
+                        let reload = reload && !configuration_preview();
+                        (*STATE).saved_settings = SettingsInputs::read(&*STATE);
+                        refresh_actions();
+                        settext((*STATE).settings_status, if reload { "Saved. Updating preflight…" } else { "Saved" });
+                        if reload {
+                            restart(1);
+                        }
                     }
+                    Err(error) => show_form_error(hwnd, (*STATE).settings_status, "Settings", error),
+                },
+                41 | 43 if configuration_preview() => {
+                    settext((*STATE).file_types_status, "Apply file types in the installed app.");
                 }
                 41 => {
                     let s = &*STATE;
@@ -749,6 +846,9 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                             );
                         } else {
                             (*STATE).saved_hooks = (*STATE).hooks.map(|h| check(h));
+                            refresh_file_types();
+                            refresh_actions();
+                            settext((*STATE).file_types_status, "Installed. Updating preflight…");
                             restart(2);
                         }
                     }
@@ -764,7 +864,12 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                         common::viewer_hooks::install(&types, &exe)
                     })();
                     match result {
-                        Ok(()) => (*STATE).saved_viewer_hooks = selections,
+                        Ok(()) => {
+                            (*STATE).saved_viewer_hooks = selections;
+                            refresh_file_types();
+                            refresh_actions();
+                            settext((*STATE).file_types_status, "Viewer associations updated");
+                        }
                         Err(error) => {
                             MessageBoxW(
                                 hwnd, common::wide(common::brief_error(&error)).as_ptr(),
@@ -774,12 +879,15 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                     }
                 }
                 44 => {
-                    ShellExecuteW(
-                        hwnd,
-                        common::wide("open").as_ptr(),
-                        common::wide("ms-settings:defaultapps").as_ptr(),
+                    let open = |uri| ShellExecuteW(
+                        hwnd, windows_sys::w!("open"), common::wide(uri).as_ptr(),
                         null(), null(), SW_SHOW,
-                    );
+                    ) as isize > 32;
+                    const DEFAULT_APPS: &str = "ms-settings:defaultapps";
+                    let uri = common::viewer_hooks::default_apps_uri();
+                    if !(open(uri) || uri != DEFAULT_APPS && open(DEFAULT_APPS)) {
+                        settext((*STATE).file_types_status, "Windows Default apps could not be opened.");
+                    }
                 }
                 42 => {
                     let result = render_config().and_then(|cfg| {
@@ -791,15 +899,12 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                             saved.apply((*STATE).render_fields, (*STATE).render_checks);
                             (*STATE).saved_rendering = saved;
                             enable_rendering();
-                            restart(3);
+                            refresh_actions();
+                            settext((*STATE).rendering_status, "Saved");
+                            crate::monitor::rendering_changed();
                         }
                         Err(e) => {
-                            MessageBoxW(
-                                hwnd,
-                                common::wide(format!("{e:#}")).as_ptr(),
-                                common::wide("Rendering").as_ptr(),
-                                MB_OK | MB_ICONERROR,
-                            );
+                            show_form_error(hwnd, (*STATE).rendering_status, "Thumbnail rendering", e);
                         }
                     }
                 }
@@ -853,19 +958,34 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         WM_NOTIFY => {
             use windows_sys::Win32::UI::Controls::*;
             let notification = &*(lp as *const NMHDR);
-            if !STATE.is_null() && notification.idFrom == 9 && notification.code == TCN_SELCHANGE {
-                page(SendMessageW((*STATE).tabs, TCM_GETCURSEL, 0, 0) as usize);
-                status();
+            if !STATE.is_null() && notification.hwndFrom == (*STATE).tabs {
+                match notification.code {
+                    TCN_SELCHANGING => return (!confirm_discard(hwnd, "leave this tab")) as LRESULT,
+                    TCN_SELCHANGE => {
+                        let index = SendMessageW((*STATE).tabs, TCM_GETCURSEL, 0, 0);
+                        if (0..4).contains(&index) && (*STATE).active_page != Some(index as usize) {
+                            display_page(index as usize);
+                            status();
+                        }
+                    }
+                    _ => {}
+                }
             }
             0
+        }
+        WM_ACTIVATE if wp & 0xffff != WA_INACTIVE as usize => {
+            if !STATE.is_null() && (*STATE).active_page == Some(2) {
+                refresh_file_types();
+                refresh_actions();
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_DRAWITEM if wp == 80 => {
             draw_preview(&*(lp as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT));
             1
         }
-        WM_TIMER if wp == 1 => {
-            KillTimer(hwnd, 1);
-            begin_preview();
+        START_PREVIEW => {
+            start_queued_preview();
             0
         }
         WM_TIMER if wp == ACTIVITY_TIMER => {
@@ -930,7 +1050,7 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             if !STATE.is_null() {
                 FONT = layout::font();
                 layout::change_dpi(layout::dpi(), FONT);
-                tab_size((*STATE).tabs);
+                layout_pages((*STATE).tabs, (*STATE).pages);
                 list_extent((*STATE).roots);
                 list_extent((*STATE).exclude);
             }
@@ -938,7 +1058,7 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                 DeleteObject(old_font);
             }
             let (width, height) = layout::size(if SNAPSHOT.load(Ordering::Relaxed) {
-                WS_EX_TOOLWINDOW
+                SNAPSHOT_EX_STYLE
             } else {
                 0
             });
@@ -1027,11 +1147,13 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             0
         }
         WM_CLOSE => {
-            close(hwnd);
+            if close(hwnd) && configuration_preview() {
+                DestroyWindow(hwnd);
+            }
             0
         }
         WM_DESTROY => {
-            if !SNAPSHOT.load(Ordering::Relaxed) && !crate::runtime::enabled() {
+            if !configuration_preview() && !SNAPSHOT.load(Ordering::Relaxed) && !crate::runtime::enabled() {
                 notify(hwnd, NIM_DELETE, TRAY_ICON);
             }
             DestroyIcon(TRAY_ICON);
@@ -1081,7 +1203,7 @@ pub fn run(broker: Arc<Broker>, visible: bool, initial_page: usize) -> anyhow::R
         let hwnd = CreateWindowExW(
             WS_EX_COMPOSITED,
             class.as_ptr(),
-            common::wide("StepThumbs").as_ptr(),
+            common::wide(if configuration_preview() { "StepThumbs Configuration Preview" } else { "StepThumbs" }).as_ptr(),
             layout::STYLE,
             x,
             y,
@@ -1144,7 +1266,7 @@ pub fn snapshot(
             return Err(std::io::Error::last_os_error().into());
         }
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
+            SNAPSHOT_EX_STYLE,
             class.as_ptr(),
             common::wide("StepThumbs").as_ptr(),
             layout::STYLE,
@@ -1161,7 +1283,7 @@ pub fn snapshot(
             return Err(std::io::Error::last_os_error().into());
         }
         WINDOW.store(hwnd as isize, Ordering::Release);
-        let (width, height) = layout::size(WS_EX_TOOLWINDOW);
+        let (width, height) = layout::size(SNAPSHOT_EX_STYLE);
         SetWindowPos(
             hwnd,
             null_mut(),
@@ -1193,8 +1315,7 @@ pub fn snapshot(
         for i in pages {
             page(i);
             if i == 3 {
-                KillTimer(hwnd, 1);
-                begin_preview();
+                start_queued_preview();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
                 while std::time::Instant::now() < deadline
                     && get((*STATE).preview_status).starts_with("Updating preview")
@@ -1209,7 +1330,19 @@ pub fn snapshot(
             }
             InvalidateRect(hwnd, null(), 1);
             UpdateWindow(hwnd);
-            if windows_sys::Win32::Storage::Xps::PrintWindow(hwnd, dc, 0) == 0 {
+            use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
+            if PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT) == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            // The compositor draws the caption, but clips the client of an
+            // off-screen window. Print the native controls into that area.
+            let mut client = POINT { x: 0, y: 0 };
+            ClientToScreen(hwnd, &mut client);
+            let saved = SaveDC(dc);
+            SetViewportOrgEx(dc, client.x - rect.left, client.y - rect.top, null_mut());
+            let printed = PrintWindow(hwnd, dc, PW_CLIENTONLY);
+            RestoreDC(dc, saved);
+            if printed == 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
             let src = std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize);

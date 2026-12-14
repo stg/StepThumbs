@@ -38,7 +38,8 @@ Source: "{#BinaryDir}\StepThumbsShell.dll"; DestDir: "{app}"; Flags: ignoreversi
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#LicenseDir}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
-Name: "{autoprograms}\StepThumbs"; Filename: "{app}\StepThumbs.exe"; Parameters: "--background"
+Name: "{autoprograms}\StepThumbs"; Filename: "{app}\StepThumbs.exe"
+Name: "{autoprograms}\StepThumbs Viewer"; Filename: "{app}\StepThumbs.exe"; Parameters: "--view"
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\CLSID\{{86F9B3AC-39AE-4EB1-AD06-819BE42B2019}"; ValueType: string; ValueName: ""; ValueData: "StepThumbs thumbnail provider"
 Root: HKCU; Subkey: "Software\Classes\CLSID\{{86F9B3AC-39AE-4EB1-AD06-819BE42B2019}"; ValueType: dword; ValueName: "DisableProcessIsolation"; ValueData: "1"
@@ -66,6 +67,7 @@ begin
       if Pos(Lowercase(ExpandConstant('{localappdata}\StepThumbnail\')), Lowercase(Existing)) > 0 then
         RegDeleteValue(HKCU, RunKey, RunName);
     end;
+    Exec(ExpandConstant('{app}\StepThumbsEngine.exe'), '--prune-installs', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
 end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

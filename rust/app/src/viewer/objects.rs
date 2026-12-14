@@ -1,4 +1,4 @@
-use look::scene::CompiledScene;
+use look::scene::{Bounds, CompiledScene};
 use std::collections::HashMap;
 
 pub(super) struct Object {
@@ -183,6 +183,21 @@ impl Objects {
             index = if node.folded { node.end } else { index + 1 };
             Some(row)
         })
+    }
+
+    pub fn bounds(&self, scene: &CompiledScene, row: usize) -> Bounds {
+        let mut bounds = Bounds::empty();
+        for index in self.nodes[row..self.nodes[row].end]
+            .iter()
+            .filter_map(|node| node.instance)
+        {
+            let instance = &scene.instances[index];
+            bounds.include_transformed(
+                &scene.geometries[instance.geometry].bounds,
+                instance.transform,
+            );
+        }
+        bounds
     }
 
     pub fn select(&mut self, row: Option<usize>, additive: bool) {
