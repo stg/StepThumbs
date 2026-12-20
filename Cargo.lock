@@ -1872,7 +1872,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stepthumbnail-app"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "bincode",
@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "stepthumbnail-common"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1908,7 +1908,7 @@ dependencies = [
 
 [[package]]
 name = "stepthumbnail-host"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "png",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "stepthumbnail-shell"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "image",
@@ -2748,7 +2748,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "serde_json",

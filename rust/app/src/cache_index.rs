@@ -266,7 +266,7 @@ pub fn remember(path: &Path, image: &Path, cfg: &Config) -> Result<()> {
                 source,
                 metadata.file_size() as i64,
                 metadata.last_write_time().to_string(),
-                cfg.profile()
+                common::cache::render_profile(path, cfg)
             ],
         )?;
         for parent in &parents {

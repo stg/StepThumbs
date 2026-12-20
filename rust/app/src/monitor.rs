@@ -24,6 +24,7 @@ struct Checkpoint<P = String> {
     files: Vec<P>,
     directories: Vec<P>,
     renderer_profile: String,
+    look_3mf_revision: u32,
     known_files: Vec<P>,
     max_file_mb: Option<u64>,
     failed_files: Vec<P>,
@@ -316,6 +317,7 @@ fn save(
         files: files.keys().map(|p| p.to_string_lossy()).collect(),
         directories: dirs.iter().map(|p| p.to_string_lossy()).collect(),
         renderer_profile: cfg.profile(),
+        look_3mf_revision: common::cache::LOOK_3MF_REVISION,
         known_files: known.iter().map(|p| p.to_string_lossy()).collect(),
         max_file_mb: Some(cfg.max_file_mb),
         failed_files: failed.iter().map(|p| p.to_string_lossy()).collect(),
@@ -504,6 +506,13 @@ fn run(broker: Arc<Broker>) -> anyhow::Result<()> {
         if s.renderer_profile != cfg.profile() || s.max_file_mb.unwrap_or(0) != cfg.max_file_mb {
             for p in &known {
                 files.insert(p.clone(), (Instant::now(), 0));
+            }
+        }
+        if s.look_3mf_revision != common::cache::LOOK_3MF_REVISION {
+            for p in known.iter().chain(&failed) {
+                if common::cache::uses_look_3mf(p, &cfg) {
+                    files.insert(p.clone(), (Instant::now(), 0));
+                }
             }
         }
         for p in &s.files {

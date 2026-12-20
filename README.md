@@ -67,9 +67,12 @@ model from Explorer or launch **StepThumbs Viewer** from the Start menu.
 
 Drag a STEP, STP, STL, GLB or 3MF file from Explorer onto the viewer to load it.
 
-3MF support includes build placements, named components, model units, and
-standard material and mesh colours. Production Extension references let the
-viewer open projects whose meshes are stored in separate parts of the package.
+3MF support covers triangle meshes, build placements, named components, model
+units, base material colours, and vertex colours. Production Extension
+references let the viewer open projects whose meshes are stored in separate
+parts of the package. Packages that require texture or composite material
+properties, or the Production Alternatives Extension, need corresponding
+extension support.
 
 ## Install
 
@@ -118,6 +121,7 @@ or `.\scripts\build-local.ps1 Test` to clean up temporary Cargo output automatic
 
 | Version | Key improvements |
 | --- | --- |
+| [1.1.1](https://github.com/stg/StepThumbs/releases/tag/v1.1.1) | Viewer rendering fixes for dense meshes and translucent models, plus support for flattened 3MF placements. |
 | [1.1.0](https://github.com/stg/StepThumbs/releases/tag/v1.1.0) | 3MF thumbnails and viewing, with assembly structure, model units, standard colours, and geometry from compatible slicer projects. |
 | [1.0.1](https://github.com/stg/StepThumbs/releases/tag/v1.0.1) | Faster thumbnail previews, cleaner Configuration, and Viewer updates including Start menu launch, remembered layout, and Ctrl+click part framing. |
 | [1.0.0](https://github.com/stg/StepThumbs/releases/tag/v1.0.0) | Interactive 3D viewer with assembly browsing, per-part visibility and engineering units. Viewer associations are configured independently of thumbnail providers. |

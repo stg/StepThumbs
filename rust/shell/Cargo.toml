@@ -1,6 +1,6 @@
 [package]
 name = "stepthumbnail-shell"
-version = "1.1.0"
+version = "1.1.1"
 license = "MIT"
 edition = "2024"
 [lib]
