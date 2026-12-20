@@ -48,6 +48,11 @@ const EXIT: u32 = WM_APP + 6;
 const START_PREVIEW: u32 = WM_APP + 7;
 const ACTIVITY_TIMER: usize = 2;
 const SNAPSHOT_EX_STYLE: u32 = WS_EX_NOACTIVATE;
+const FILE_TYPE_COUNT: usize = common::hooks::EXTENSIONS.len();
+const THUMBNAIL_TYPE_ID: usize = 120;
+const VIEWER_TYPE_ID: usize = 130;
+const LAST_THUMBNAIL_TYPE_ID: usize = THUMBNAIL_TYPE_ID + FILE_TYPE_COUNT - 1;
+const LAST_VIEWER_TYPE_ID: usize = VIEWER_TYPE_ID + FILE_TYPE_COUNT - 1;
 fn configuration_preview() -> bool {
     #[cfg(debug_assertions)]
     return CONFIGURATION_PREVIEW.load(Ordering::Relaxed);
@@ -209,19 +214,19 @@ struct Controls {
     startup: HWND,
     save_settings: HWND,
     settings_status: HWND,
-    hooks: [HWND; 4],
-    viewer_hooks: [HWND; 4],
-    hook_status: [HWND; 4],
-    viewer_status: [HWND; 4],
-    default_apps: [HWND; 4],
+    hooks: [HWND; FILE_TYPE_COUNT],
+    viewer_hooks: [HWND; FILE_TYPE_COUNT],
+    hook_status: [HWND; FILE_TYPE_COUNT],
+    viewer_status: [HWND; FILE_TYPE_COUNT],
+    default_apps: [HWND; FILE_TYPE_COUNT],
     apply_hooks: HWND,
     apply_viewer_hooks: HWND,
-    installed_hooks: [bool; 4],
-    registered_viewer: [bool; 4],
+    installed_hooks: [bool; FILE_TYPE_COUNT],
+    registered_viewer: [bool; FILE_TYPE_COUNT],
     file_types_status: HWND,
     saved_settings: SettingsInputs,
-    saved_hooks: [bool; 4],
-    saved_viewer_hooks: [bool; 4],
+    saved_hooks: [bool; FILE_TYPE_COUNT],
+    saved_viewer_hooks: [bool; FILE_TYPE_COUNT],
     render_fields: [HWND; 14],
     render_checks: [HWND; 4],
     render_labels: [HWND; 14],
@@ -736,7 +741,8 @@ unsafe fn window_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                     refresh_actions();
                 }
                 61..=63 if notification == EN_CHANGE => refresh_actions(),
-                64 | 120..=127 if notification == BN_CLICKED => refresh_actions(),
+                64 | THUMBNAIL_TYPE_ID..=LAST_THUMBNAIL_TYPE_ID | VIEWER_TYPE_ID..=LAST_VIEWER_TYPE_ID
+                    if notification == BN_CLICKED => refresh_actions(),
                 50..=51 => {
                     let s=&*STATE;
                     let list=if id==50 {s.roots}else{s.exclude};

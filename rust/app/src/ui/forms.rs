@@ -431,13 +431,14 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     let save_settings = button(settings, "Save settings", LEFT, FOOTER, 108, 40);
     let settings_status = label(settings, "", LEFT + 120, FOOTER + 4, 500);
 
+    let rows_height = 25 * FILE_TYPE_COUNT as i32;
     group(
         file_types,
         "Thumbnail providers",
         LEFT,
         12,
         COLUMN_WIDTH,
-        150,
+        50 + rows_height,
     );
     group(
         file_types,
@@ -445,7 +446,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         RIGHT,
         12,
         COLUMN_WIDTH,
-        150,
+        50 + rows_height,
     );
     for (title, x, width) in [
         ("Current provider", LEFT + 78, 210),
@@ -454,11 +455,11 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
     ] {
         label(file_types, title, x, 34, width);
     }
-    let mut hooks = [null_mut(); 4];
-    let mut viewer_hooks = [null_mut(); 4];
-    let mut hook_status = [null_mut(); 4];
-    let mut viewer_status = [null_mut(); 4];
-    let mut default_apps = [null_mut(); 4];
+    let mut hooks = [null_mut(); FILE_TYPE_COUNT];
+    let mut viewer_hooks = [null_mut(); FILE_TYPE_COUNT];
+    let mut hook_status = [null_mut(); FILE_TYPE_COUNT];
+    let mut viewer_status = [null_mut(); FILE_TYPE_COUNT];
+    let mut default_apps = [null_mut(); FILE_TYPE_COUNT];
     let fresh = !configuration_preview()
         && !common::data_dir()
             .join("previous-associations.json")
@@ -474,7 +475,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
             y,
             64,
             22,
-            120 + i,
+            THUMBNAIL_TYPE_ID + i,
         );
         checked(
             hooks[i],
@@ -489,7 +490,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
             y,
             64,
             22,
-            124 + i,
+            VIEWER_TYPE_ID + i,
         );
         checked(viewer_hooks[i], common::viewer_hooks::registered(ext));
         hook_status[i] = control(
@@ -517,7 +518,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         );
     }
     let file_footer = if COMPACT.load(Ordering::Relaxed) {
-        200
+        100 + rows_height
     } else {
         FOOTER
     };
@@ -525,10 +526,10 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         file_types,
         "Choose the default viewer in Windows.",
         RIGHT,
-        172,
+        72 + rows_height,
         COLUMN_WIDTH,
     );
-    let file_types_status = label(file_types, "", LEFT, 172, COLUMN_WIDTH);
+    let file_types_status = label(file_types, "", LEFT, 72 + rows_height, COLUMN_WIDTH);
     let apply_hooks = button(
         file_types,
         "Install selected preview hooks",
@@ -632,7 +633,7 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
             ),
             (
                 13,
-                windows_sys::w!("Finish for STEP, STL and previews that use the default colour."),
+                windows_sys::w!("Finish for CAD and mesh previews that use the default colour."),
             ),
         ] {
             let tool = TTTOOLINFOW {
@@ -724,8 +725,8 @@ pub unsafe fn build(hwnd: HWND, cfg: &Config) -> Controls {
         default_apps,
         apply_hooks,
         apply_viewer_hooks,
-        installed_hooks: [false; 4],
-        registered_viewer: [false; 4],
+        installed_hooks: [false; FILE_TYPE_COUNT],
+        registered_viewer: [false; FILE_TYPE_COUNT],
         file_types_status,
         saved_settings: SettingsInputs {
             paths: [list_values(paths[0].0), list_values(paths[1].0)],
@@ -1014,9 +1015,11 @@ pub unsafe fn pick(
     )?;
     dialog.SetTitle(PCWSTR(common::wide(title).as_ptr()))?;
     if !folder {
+        let extensions = common::hooks::EXTENSIONS.map(|extension| format!("*{extension}"));
+        let filter = common::wide(extensions.join(";"));
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-            pszName: w!("3D models (*.step;*.stp;*.stl;*.glb)"),
-            pszSpec: w!("*.step;*.stp;*.stl;*.glb"),
+            pszName: w!("3D models"),
+            pszSpec: PCWSTR(filter.as_ptr()),
         }])?;
     }
     if let Err(e) = dialog.Show(Some(Owner(hwnd))) {

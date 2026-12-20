@@ -23,8 +23,8 @@ an upgrade.
 - **Windows clearing its cache doesn't mean starting over.** StepThumbs keeps
   its own disk cache, which Explorer's thumbnail provider reads directly without
   waking the renderer.
-- **STEP, STP, STL and GLB.** Use model colours, set a default colour for
-  uncoloured STEP and STL, and adjust the viewing angles, edges, ambient
+- **STEP, STP, STL, GLB and 3MF.** Use model colours, set a default colour for
+  uncoloured geometry, and adjust the viewing angles, edges, ambient
   occlusion and background.
   The live preview works with the supplied model or your own.
 - **A quiet 3D tray icon.** Open activity, cache usage and settings from the tray,
@@ -32,7 +32,7 @@ an upgrade.
 
 ## Viewer
 
-Rotate, pan and zoom through STEP, STP, STL and GLB models in real time. Open a
+Rotate, pan and zoom through STEP, STP, STL, GLB and 3MF models in real time. Open a
 model from Explorer or launch **StepThumbs Viewer** from the Start menu.
 
 [![StepThumbs Viewer showing a STEP assembly, rendering controls, object list and engineering scale bar](assets/viewer.png)](assets/viewer.png)
@@ -65,7 +65,11 @@ model from Explorer or launch **StepThumbs Viewer** from the Start menu.
 | <kbd>S</kbd> | Show all parts. If all parts are already visible, isolate the selection. |
 | <kbd>Esc</kbd> | Clear the selection. |
 
-Drag a STEP, STP, STL or GLB file from Explorer onto the viewer to load it.
+Drag a STEP, STP, STL, GLB or 3MF file from Explorer onto the viewer to load it.
+
+3MF support includes build placements, named components, model units, and
+standard material and mesh colours. Production Extension references let the
+viewer open projects whose meshes are stored in separate parts of the package.
 
 ## Install
 
@@ -114,6 +118,7 @@ or `.\scripts\build-local.ps1 Test` to clean up temporary Cargo output automatic
 
 | Version | Key improvements |
 | --- | --- |
+| [1.1.0](https://github.com/stg/StepThumbs/releases/tag/v1.1.0) | 3MF thumbnails and viewing, with assembly structure, model units, standard colours, and geometry from compatible slicer projects. |
 | [1.0.1](https://github.com/stg/StepThumbs/releases/tag/v1.0.1) | Faster thumbnail previews, cleaner Configuration, and Viewer updates including Start menu launch, remembered layout, and Ctrl+click part framing. |
 | [1.0.0](https://github.com/stg/StepThumbs/releases/tag/v1.0.0) | Interactive 3D viewer with assembly browsing, per-part visibility and engineering units. Viewer associations are configured independently of thumbnail providers. |
 | [0.5.5](https://github.com/stg/StepThumbs/releases/tag/v0.5.5) | Directional, Softbox, and five-spotlight Studio lighting. Separate Gloss, Semi, Satin, and Matte finishes. New settings default to Softbox and Satin. |

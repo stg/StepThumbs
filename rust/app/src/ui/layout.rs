@@ -13,7 +13,7 @@ use windows_sys::Win32::{
 pub const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 pub const WIDTH: i32 = 674;
 pub const HEIGHT: i32 = 416;
-pub const COMPACT_HEIGHT: i32 = 286;
+pub const COMPACT_HEIGHT: i32 = 311;
 thread_local! {
     static DPI: Cell<u32> = const { Cell::new(96) };
     static CONTROLS: RefCell<Vec<(HWND,[i32;4])>> = const { RefCell::new(Vec::new()) };

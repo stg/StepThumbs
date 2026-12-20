@@ -1089,7 +1089,8 @@ unsafe fn reload_config(s: &mut Host) {
     }
 }
 unsafe fn model(path: *const u16, len: usize) -> bool {
-    for suffix in [b".step" as &[u8], b".stp", b".stl", b".glb"] {
+    for extension in common::hooks::EXTENSIONS {
+        let suffix = extension.as_bytes();
         if len < suffix.len() {
             continue;
         }
@@ -1901,6 +1902,7 @@ mod tests {
             let config = common::Config {
                 roots: vec![folder.to_string_lossy().into_owned()],
                 exclude: Vec::new(),
+                extensions: vec![".3mf".into()],
                 ..Default::default()
             };
             s.config = Some(config);
@@ -1928,7 +1930,7 @@ mod tests {
             assert_eq!(next_watch_retry(s), None);
             assert_eq!(s.dirty, 1); // missed changes require reconciliation
 
-            let model = folder.join("new.step");
+            let model = folder.join("new.3mf");
             std::fs::write(&model, b"filesystem notification test").unwrap();
             assert_eq!(WaitForSingleObject(s.watch[0].event, 5000), WAIT_OBJECT_0);
             assert!(watch_event(s, 0));

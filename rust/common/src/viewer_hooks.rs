@@ -143,7 +143,7 @@ fn write_registration(root: &RegKey, selected: &[String], launcher: &Path) -> Re
         app.set_value("ApplicationName", &NAME)?;
         app.set_value(
             "ApplicationDescription",
-            &"Inspect STEP, STL and GLB models.",
+            &"Inspect STEP, STL, GLB and 3MF models.",
         )?;
         root.create_subkey(REGISTERED)?
             .0
@@ -217,17 +217,25 @@ mod tests {
             let (existing, _) = root.create_subkey(&extension)?;
             existing.set_value("Example.Cad", &"")?;
             let launcher = Path::new(r"C:\Example Folder\StepThumbs.exe");
-            write_registration(&root, &[".step".into(), ".stl".into()], launcher)?;
+            write_registration(&root, &[".step".into(), ".3mf".into()], launcher)?;
             assert!(existing.get_raw_value(ID).is_ok());
+            let three_mf = root.open_subkey(open_with(".3mf"))?;
+            assert!(three_mf.get_raw_value(ID).is_ok());
+            assert_eq!(
+                root.open_subkey(format!(r"{CAPABILITIES}\FileAssociations"))?
+                    .get_value::<String, _>(".3mf")?,
+                ID,
+            );
             assert_eq!(
                 root.open_subkey(COMMAND)?.get_value::<String, _>("")?,
                 r#""C:\Example Folder\StepThumbs.exe" --view "%1""#
             );
-            write_registration(&root, &[".stl".into()], launcher)?;
+            write_registration(&root, &[".3mf".into()], launcher)?;
             assert!(existing.get_raw_value(ID).is_err());
             assert!(existing.get_raw_value("Example.Cad").is_ok());
             write_registration(&root, &[], launcher)?;
             assert!(root.open_subkey(COMMAND).is_err());
+            assert!(three_mf.get_raw_value(ID).is_err());
             Ok(())
         })();
         let cleanup = hkcu.delete_subkey_all(&path);

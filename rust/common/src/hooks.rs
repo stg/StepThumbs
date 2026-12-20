@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 use winreg::{RegKey, enums::*};
-pub const EXTENSIONS: [&str; 4] = [".step", ".stp", ".stl", ".glb"];
+pub const EXTENSIONS: [&str; 5] = [".step", ".stp", ".stl", ".glb", ".3mf"];
 pub const CLASS: &str = "{86F9B3AC-39AE-4EB1-AD06-819BE42B2019}";
 pub const HANDLER: &str = "{E357FCCD-A995-4576-B01F-234630154E96}";
 const STARTUP: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

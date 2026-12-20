@@ -26,7 +26,7 @@ pub fn run(dll: &Path) -> Result<()> {
     let (root, _) = parent.create_subkey(&key_name)?;
     let (classes, _) = root.create_subkey(r"Software\Classes")?;
     let id = "{F3D0F3D0-7D37-4CCC-8999-4FDDDEBC5BE6}";
-    for ext in [".step", ".stl"] {
+    for ext in [".step", ".3mf"] {
         classes
             .create_subkey(format!(r"{ext}\shellex\{}", crate::common::hooks::HANDLER))?
             .0
@@ -52,12 +52,12 @@ pub fn run(dll: &Path) -> Result<()> {
             }
         }
         let _guard = Overrides;
-        if crate::common::hooks::status(".step").provider != "F3D" {
+        if crate::common::hooks::status(".3mf").provider != "F3D" {
             bail!("Initial provider was not F3D")
         }
-        crate::common::hooks::install_with_notify(&[".step".into()], dll, false)?;
-        if !crate::common::hooks::status(".step").ours
-            || crate::common::hooks::status(".stl").provider != "F3D"
+        crate::common::hooks::install_with_notify(&[".3mf".into()], dll, false)?;
+        if !crate::common::hooks::status(".3mf").ours
+            || crate::common::hooks::status(".step").provider != "F3D"
         {
             bail!("Installation modified an unselected provider")
         }
@@ -67,8 +67,8 @@ pub fn run(dll: &Path) -> Result<()> {
             bail!("Previous provider was not saved")
         }
         crate::common::hooks::install_with_notify(&[], dll, false)?;
-        if crate::common::hooks::status(".step").provider != "F3D"
-            || crate::common::hooks::status(".stl").provider != "F3D"
+        if crate::common::hooks::status(".3mf").provider != "F3D"
+            || crate::common::hooks::status(".step").provider != "F3D"
         {
             bail!("Provider restoration failed")
         }
